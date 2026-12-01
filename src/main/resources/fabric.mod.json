@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "automoder",
+  "version": "1.1.0",
+  "name": "AutoModer",
+  "description": "Мод для MasedWorld",
+  "authors": [
+    "whattal1te"
+  ],
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.automoder.AutoModerClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": ">=1.21",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
