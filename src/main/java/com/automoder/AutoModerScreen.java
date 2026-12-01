@@ -2,245 +2,524 @@ package com.automoder;
 
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.screen.option.KeybindsScreen;
 import net.minecraft.client.gui.widget.ButtonWidget;
-import net.minecraft.client.gui.widget.SliderWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
-import net.minecraft.text.OrderedText;
 import net.minecraft.text.Text;
 
 import java.util.List;
 
 public class AutoModerScreen extends Screen {
 
+    private static final int COL_BACKDROP     = 0x8006070A;
+    private static final int COL_WINDOW_BG    = 0xF5111318;
+    private static final int COL_SIDEBAR_BG   = 0xFA0C0E13;
+    private static final int COL_CARD_BG      = 0xFF171A22;
+    private static final int COL_CARD_HOVER   = 0xFF1F232E;
+    private static final int COL_BORDER       = 0xFF252A36;
+    private static final int COL_ACCENT       = 0xFF5B8DEF;
+    private static final int COL_ACCENT_SOFT  = 0x265B8DEF;
+    private static final int COL_TEXT_PRIMARY = 0xFFF3F4F6;
+    private static final int COL_TEXT_MUTED   = 0xFF8A91A4;
+    private static final int COL_SUCCESS      = 0xFF22C55E;
+    private static final int COL_SUCCESS_SOFT = 0x2422C55E;
+    private static final int COL_DANGER       = 0xFFEF4444;
+    private static final int COL_DANGER_SOFT  = 0x24EF4444;
+    private static final int COL_WARNING      = 0xFFF59E0B;
+
+    private enum Tab {
+        OVERVIEW("Главная"),
+        SETTINGS("Настройки"),
+        RULES("Правила");
+
+        final String title;
+        Tab(String title) { this.title = title; }
+    }
+
+    private record RuleEntry(String code, String title, String action) {}
+
+    private static final List<RuleEntry> AUTO_RULES = List.of(
+            new RuleEntry("5.1", "Признание в читах в чате", "Бан 30д"),
+            new RuleEntry("5.3", "Сканирование /alts (из буфера)", "Бан навсегда"),
+            new RuleEntry("5.9", "Некорректный бан по 5.9 (сервер)", "Разбан + Бан 4ч"),
+            new RuleEntry("5.10", "Бан по 5.10 (проверка /doninfo)", "Разбан + Бан 4ч"),
+            new RuleEntry("5.12–5.15", "Некорректные наказания в списках", "Снятие + Бан 30м–4ч"),
+            new RuleEntry("6.1", "Оскорбления / угрозы в чате", "Подстановка /mute 1h"),
+            new RuleEntry("6.2", "Оскорбление администрации / хелперов", "Бан 5ч"),
+            new RuleEntry("7.3", "Попрошайничество в чате", "Мут 30м"),
+            new RuleEntry("7.4", "Реклама ТГ / Дискорда / сайтов", "Бан 2д"),
+            new RuleEntry("7.5", "Реклама сторонних MC-серверов", "Бан навсегда"),
+            new RuleEntry("7.7", "Оскорбление проекта / сервера", "Бан навсегда"),
+            new RuleEntry("9.8", "Реклама /warp или /c join (/hist)", "Мут 30м → Бан 1ч"),
+            new RuleEntry("/ww", "Вызов на проверку из буфера", "/tpohere + чат (2с)")
+    );
+
+    private Tab currentTab = Tab.OVERVIEW;
+    private int rulesOffset = 0;
+    private String nickDraft = AutoModerClient.config.myNick;
     private TextFieldWidget nickField;
-    private ButtonWidget toggleModButton;
-    private ButtonWidget toggleWaitButton;
-    private DelaySlider delaySlider;
-    private ButtonWidget saveButton;
 
-    private static final int BG_DIM = 0xB0090A0F;
-    private static final int PANEL_BG = 0xF0141720;
-    private static final int CARD_BG = 0xFF1B1F2B;
-    private static final int ACCENT_GOLD = 0xFFFFB800;
-    private static final int ACCENT_RED = 0xFFE74C3C;
-    private static final int BORDER_SUBTLE = 0xFF2E3446;
-    private static final int TEXT_PRIMARY = 0xFFF2F4F8;
-    private static final int TEXT_MUTED = 0xFF9AA4B8;
-
-    private int panelX;
-    private int panelY;
-    private final int panelWidth = 520;
-    private final int panelHeight = 290;
+    private int winX, winY, winW, winH;
+    private final int sidebarW = 132;
 
     public AutoModerScreen() {
-        super(Text.literal("AutoModer — Панель управления"));
+        super(Text.literal("AutoModer"));
     }
 
     @Override
     protected void init() {
-        this.panelX = (this.width - this.panelWidth) / 2;
-        this.panelY = (this.height - this.panelHeight) / 2;
+        winW = Math.min(520, this.width - 32);
+        winH = Math.min(310, this.height - 24);
+        winX = (this.width - winW) / 2;
+        winY = (this.height - winH) / 2;
 
-        int leftX = panelX + 16;
-        int controlWidth = 235;
-        int startY = panelY + 54;
+        rebuildWidgets();
+    }
 
-        this.toggleModButton = ButtonWidget.builder(getModStateText(), button -> {
-            AutoModerClient.config.enabled = !AutoModerClient.config.enabled;
-            AutoModerClient.saveConfig();
-            button.setMessage(getModStateText());
-        }).dimensions(leftX, startY, controlWidth, 22).build();
-        this.addDrawableChild(this.toggleModButton);
+    private void rebuildWidgets() {
+        this.clearChildren();
 
-        this.nickField = new TextFieldWidget(
-                this.textRenderer,
-                leftX,
-                startY + 44,
-                controlWidth,
-                20,
-                Text.literal("Ник модератора")
-        );
-        this.nickField.setMaxLength(20);
-        this.nickField.setText(AutoModerClient.config.myNick != null ? AutoModerClient.config.myNick : "");
-        this.nickField.setPlaceholder(Text.literal("Введи свой ник (напр. whattal1te)..."));
-        this.nickField.setChangedListener(text -> {
-            AutoModerClient.config.myNick = text.trim();
-            AutoModerClient.saveConfig();
-        });
-        this.addDrawableChild(this.nickField);
+        int cx = winX + sidebarW + 16;
+        int cw = winW - sidebarW - 32;
 
-        this.toggleWaitButton = ButtonWidget.builder(getWaitStateText(), button -> {
-            AutoModerClient.config.waitForReason = !AutoModerClient.config.waitForReason;
-            AutoModerClient.saveConfig();
-            button.setMessage(getWaitStateText());
-        }).dimensions(leftX, startY + 84, controlWidth, 22).build();
-        this.addDrawableChild(this.toggleWaitButton);
+        // Кнопка закрытия
+        this.addDrawableChild(new FlatButton(
+                winX + winW - 28, winY + 10, 18, 18,
+                "✕", true,
+                btn -> this.close()
+        ));
 
-        this.delaySlider = new DelaySlider(
-                leftX,
-                startY + 114,
-                controlWidth,
-                22,
-                AutoModerClient.config.waitSeconds
-        );
-        this.addDrawableChild(this.delaySlider);
+        // Вкладки сайдбара
+        Tab[] tabs = Tab.values();
+        for (int i = 0; i < tabs.length; i++) {
+            Tab tab = tabs[i];
+            int by = winY + 52 + i * 28;
+            this.addDrawableChild(new SidebarTabButton(
+                    winX + 8, by, sidebarW - 16, 24,
+                    tab, currentTab == tab,
+                    btn -> {
+                        currentTab = tab;
+                        rulesOffset = 0;
+                        rebuildWidgets();
+                    }
+            ));
+        }
 
-        this.saveButton = ButtonWidget.builder(Text.literal("§a✔ Сохранить и закрыть"), button -> {
-            AutoModerClient.config.myNick = this.nickField.getText().trim();
-            AutoModerClient.saveConfig();
-            this.close();
-        }).dimensions(leftX, panelY + panelHeight - 34, controlWidth, 22).build();
-        this.addDrawableChild(this.saveButton);
+        switch (currentTab) {
+            case OVERVIEW -> initOverview(cx, cw);
+            case SETTINGS -> initSettings(cx, cw);
+            case RULES -> initRules(cx, cw);
+        }
+    }
+
+    private void initOverview(int cx, int cw) {
+        boolean on = AutoModerClient.config.enabled;
+        this.addDrawableChild(new FlatButton(
+                cx + cw - 92, winY + 54, 82, 22,
+                on ? "● ВКЛЮЧЕН" : "○ НА ПАУЗЕ",
+                false,
+                on ? COL_SUCCESS_SOFT : COL_DANGER_SOFT,
+                on ? COL_SUCCESS : COL_DANGER,
+                btn -> {
+                    AutoModerClient.config.enabled = !AutoModerClient.config.enabled;
+                    AutoModerClient.saveConfig();
+                    rebuildWidgets();
+                }
+        ));
+
+        int halfW = (cw - 10) / 2;
+        int bottomY = winY + winH - 36;
+        this.addDrawableChild(new FlatButton(
+                cx, bottomY, halfW, 24,
+                "Авто-правила", false,
+                btn -> { currentTab = Tab.RULES; rebuildWidgets(); }
+        ));
+        this.addDrawableChild(new FlatButton(
+                cx + halfW + 10, bottomY, halfW, 24,
+                "Настройки", false,
+                btn -> { currentTab = Tab.SETTINGS; rebuildWidgets(); }
+        ));
+    }
+
+    private void initSettings(int cx, int cw) {
+        nickField = new TextFieldWidget(this.textRenderer, cx + 10, winY + 64, cw - 102, 20, Text.literal("Ник"));
+        nickField.setPlaceholder(Text.literal("Введите ваш ник..."));
+        nickField.setText(nickDraft);
+        nickField.setChangedListener(s -> nickDraft = s);
+        this.addDrawableChild(nickField);
+
+        this.addDrawableChild(new FlatButton(
+                cx + cw - 86, winY + 64, 76, 20,
+                "Сохранить", false,
+                COL_ACCENT_SOFT, COL_ACCENT,
+                btn -> {
+                    AutoModerClient.config.myNick = nickDraft.trim();
+                    AutoModerClient.saveConfig();
+                    rebuildWidgets();
+                }
+        ));
+
+        boolean enabled = AutoModerClient.config.enabled;
+        this.addDrawableChild(new FlatButton(
+                cx + cw - 92, winY + 102, 82, 20,
+                enabled ? "ВКЛЮЧЕН" : "ВЫКЛЮЧЕН", false,
+                enabled ? COL_SUCCESS_SOFT : COL_DANGER_SOFT,
+                enabled ? COL_SUCCESS : COL_DANGER,
+                btn -> {
+                    AutoModerClient.config.enabled = !AutoModerClient.config.enabled;
+                    AutoModerClient.saveConfig();
+                    rebuildWidgets();
+                }
+        ));
+
+        boolean wait = AutoModerClient.config.waitForReason;
+        this.addDrawableChild(new FlatButton(
+                cx + cw - 92, winY + 140, 82, 20,
+                wait ? "ВКЛ" : "ВЫКЛ", false,
+                wait ? COL_SUCCESS_SOFT : COL_CARD_BG,
+                wait ? COL_SUCCESS : COL_TEXT_MUTED,
+                btn -> {
+                    AutoModerClient.config.waitForReason = !AutoModerClient.config.waitForReason;
+                    AutoModerClient.saveConfig();
+                    rebuildWidgets();
+                }
+        ));
+
+        this.addDrawableChild(new FlatButton(
+                cx + cw - 92, winY + 178, 22, 20, "-", false,
+                btn -> {
+                    if (AutoModerClient.config.waitSeconds > 1) {
+                        AutoModerClient.config.waitSeconds--;
+                        AutoModerClient.saveConfig();
+                        rebuildWidgets();
+                    }
+                }
+        ));
+        this.addDrawableChild(new FlatButton(
+                cx + cw - 32, winY + 178, 22, 20, "+", false,
+                btn -> {
+                    if (AutoModerClient.config.waitSeconds < 6) {
+                        AutoModerClient.config.waitSeconds++;
+                        AutoModerClient.saveConfig();
+                        rebuildWidgets();
+                    }
+                }
+        ));
+
+        // Переход в настройки управления Minecraft для переназначения клавиш
+        this.addDrawableChild(new FlatButton(
+                cx + cw - 134, winY + 222, 124, 22,
+                "Настроить клавиши...", false,
+                COL_ACCENT_SOFT, COL_ACCENT,
+                btn -> {
+                    if (client != null) {
+                        client.setScreen(new KeybindsScreen(this, client.options));
+                    }
+                }
+        ));
+    }
+
+    private void initRules(int cx, int cw) {
+        int bottomY = winY + winH - 34;
+        this.addDrawableChild(new FlatButton(
+                cx, bottomY, 80, 22, "▲ Вверх", false,
+                btn -> {
+                    if (rulesOffset > 0) {
+                        rulesOffset--;
+                        rebuildWidgets();
+                    }
+                }
+        ));
+        this.addDrawableChild(new FlatButton(
+                cx + 88, bottomY, 80, 22, "▼ Вниз", false,
+                btn -> {
+                    int maxOffset = Math.max(0, AUTO_RULES.size() - 7);
+                    if (rulesOffset < maxOffset) {
+                        rulesOffset++;
+                        rebuildWidgets();
+                    }
+                }
+        ));
     }
 
     @Override
     public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
-        // Отключаем стандартное размытие 1.21.11, рисуем свой чистый фон
+        context.fill(0, 0, this.width, this.height, COL_BACKDROP);
     }
 
     @Override
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
-        context.fill(0, 0, this.width, this.height, BG_DIM);
+        this.renderBackground(context, mouseX, mouseY, delta);
 
-        context.fill(panelX, panelY, panelX + panelWidth, panelY + panelHeight, PANEL_BG);
-        drawBoxBorder(context, panelX, panelY, panelWidth, panelHeight, BORDER_SUBTLE);
-        context.fill(panelX, panelY, panelX + panelWidth, panelY + 2, ACCENT_GOLD);
+        // Главное окно
+        context.fill(winX, winY, winX + winW, winY + winH, COL_WINDOW_BG);
+        drawBorder(context, winX, winY, winW, winH, COL_BORDER);
 
-        context.drawTextWithShadow(this.textRenderer, "§6§lAUTOMODER §8| §fПанель модератора", panelX + 16, panelY + 14, TEXT_PRIMARY);
+        // Левый сайдбар
+        context.fill(winX + 1, winY + 1, winX + sidebarW, winY + winH - 1, COL_SIDEBAR_BG);
+        context.fill(winX + sidebarW, winY + 1, winX + sidebarW + 1, winY + winH - 1, COL_BORDER);
 
-        String authorBadge = "by whattal1te";
-        int authorWidth = this.textRenderer.getWidth(authorBadge);
-        int badgeX = panelX + panelWidth - authorWidth - 24;
-        context.fill(badgeX - 6, panelY + 11, panelX + panelWidth - 14, panelY + 25, CARD_BG);
-        drawBoxBorder(context, badgeX - 6, panelY + 11, authorWidth + 14, 14, ACCENT_GOLD);
-        context.drawTextWithShadow(this.textRenderer, "§e" + authorBadge, badgeX + 1, panelY + 14, ACCENT_GOLD);
+        // Заголовок мода
+        drawShieldIcon(context, winX + 14, winY + 15, COL_ACCENT);
+        context.drawText(this.textRenderer, "AutoModer", winX + 32, winY + 14, COL_TEXT_PRIMARY, false);
+        context.drawText(this.textRenderer, "панель контроля", winX + 32, winY + 25, COL_TEXT_MUTED, false);
+        context.fill(winX + 10, winY + 42, winX + sidebarW - 10, winY + 43, COL_BORDER);
 
-        context.fill(panelX + 14, panelY + 34, panelX + panelWidth - 14, panelY + 35, BORDER_SUBTLE);
+        // Нижняя карточка профиля в сайдбаре
+        context.fill(winX + 10, winY + winH - 38, winX + sidebarW - 10, winY + winH - 37, COL_BORDER);
+        drawUserIcon(context, winX + 14, winY + winH - 27, COL_TEXT_MUTED);
+        String nickText = AutoModerClient.config.myNick.isEmpty() ? "Ник не задан" : AutoModerClient.config.myNick;
+        int nickCol = AutoModerClient.config.myNick.isEmpty() ? COL_WARNING : COL_TEXT_PRIMARY;
+        context.drawText(this.textRenderer, trimText(nickText, 14), winX + 30, winY + winH - 29, nickCol, false);
+        context.drawText(this.textRenderer, "v1.1.0", winX + 30, winY + winH - 18, COL_TEXT_MUTED, false);
 
-        int leftX = panelX + 16;
-        int startY = panelY + 54;
-        context.drawTextWithShadow(this.textRenderer, "§71. Состояние модуля:", leftX, startY - 11, TEXT_MUTED);
+        // Заголовок активной вкладки
+        int cx = winX + sidebarW + 16;
+        int cw = winW - sidebarW - 32;
+        context.drawText(this.textRenderer, currentTab.title, cx, winY + 15, COL_TEXT_PRIMARY, false);
+        context.fill(cx, winY + 33, cx + cw, winY + 34, COL_BORDER);
 
-        String nickLabel = this.nickField.getText().isBlank()
-                ? "§c2. Регистрация ника (ОБЯЗАТЕЛЬНО):"
-                : "§72. Ваш зарегистрированный ник:";
-        context.drawTextWithShadow(this.textRenderer, nickLabel, leftX, startY + 33, TEXT_MUTED);
-
-        if (this.nickField.getText().isBlank()) {
-            drawBoxBorder(context, leftX - 1, startY + 43, 237, 22, ACCENT_RED);
+        switch (currentTab) {
+            case OVERVIEW -> renderOverview(context, cx, cw);
+            case SETTINGS -> renderSettings(context, cx, cw);
+            case RULES -> renderRules(context, cx, cw);
         }
-
-        context.drawTextWithShadow(this.textRenderer, "§73. Перехват причины из чата (LiteBans):", leftX, startY + 73, TEXT_MUTED);
-
-        int rightX = panelX + 266;
-        int rightW = panelWidth - 282;
-        int rightY = panelY + 44;
-        int rightH = panelHeight - 56;
-
-        context.fill(rightX, rightY, rightX + rightW, rightY + rightH, CARD_BG);
-        drawBoxBorder(context, rightX, rightY, rightW, rightH, BORDER_SUBTLE);
-
-        HelpTopic topic = getHoveredTopic(mouseX, mouseY);
-        context.drawTextWithShadow(this.textRenderer, "§6ℹ " + topic.title, rightX + 10, rightY + 10, ACCENT_GOLD);
-        context.fill(rightX + 10, rightY + 23, rightX + rightW - 10, rightY + 24, BORDER_SUBTLE);
-
-        List<OrderedText> wrappedLines = this.textRenderer.wrapLines(Text.literal(topic.description), rightW - 20);
-        int textY = rightY + 30;
-        for (OrderedText line : wrappedLines) {
-            context.drawTextWithShadow(this.textRenderer, line, rightX + 10, textY, TEXT_PRIMARY);
-            textY += 11;
-        }
-
-        int footerY = rightY + rightH - 36;
-        context.fill(rightX + 10, footerY - 4, rightX + rightW - 10, footerY - 3, BORDER_SUBTLE);
-        context.drawTextWithShadow(this.textRenderer, "§8[§fF8§8] §7Быстрый вкл/выкл мода", rightX + 10, footerY + 2, TEXT_MUTED);
-        context.drawTextWithShadow(this.textRenderer, "§8[§fRShift§8] §7Открыть это меню", rightX + 10, footerY + 14, TEXT_MUTED);
 
         super.render(context, mouseX, mouseY, delta);
     }
 
-    private static void drawBoxBorder(DrawContext context, int x, int y, int width, int height, int color) {
-        context.fill(x, y, x + width, y + 1, color);
-        context.fill(x, y + height - 1, x + width, y + height, color);
-        context.fill(x, y, x + 1, y + height, color);
-        context.fill(x + width - 1, y, x + width, y + height, color);
+    private void renderOverview(DrawContext context, int cx, int cw) {
+        // Карточка статуса
+        drawCard(context, cx, winY + 44, cw, 42);
+        context.drawText(this.textRenderer, "AutoModer", cx + 12, winY + 52, COL_TEXT_PRIMARY, false);
+        context.drawText(this.textRenderer, "Авто-обработка нарушений из буфера обмена", cx + 12, winY + 65, COL_TEXT_MUTED, false);
+
+        // 3 карточки показателей
+        int gap = 8;
+        int cardW = (cw - gap * 2) / 3;
+        int statsY = winY + 94;
+
+        drawCard(context, cx, statsY, cardW, 44);
+        drawRulesIcon(context, cx + 10, statsY + 9, COL_ACCENT);
+        context.drawText(this.textRenderer, String.valueOf(AUTO_RULES.size()), cx + 25, statsY + 9, COL_TEXT_PRIMARY, false);
+        context.drawText(this.textRenderer, "Правил", cx + 10, statsY + 26, COL_TEXT_MUTED, false);
+
+        int c2x = cx + cardW + gap;
+        drawCard(context, c2x, statsY, cardW, 44);
+        drawChatIcon(context, c2x + 10, statsY + 9, COL_SUCCESS);
+        context.drawText(this.textRenderer, "Буфер", c2x + 25, statsY + 9, COL_TEXT_PRIMARY, false);
+        context.drawText(this.textRenderer, "Режим", c2x + 10, statsY + 26, COL_TEXT_MUTED, false);
+
+        int c3x = cx + (cardW + gap) * 2;
+        drawCard(context, c3x, statsY, cardW, 44);
+        drawKeyIcon(context, c3x + 10, statsY + 9, COL_WARNING);
+        String keysLabel = trimText(AutoModerClient.getMenuKeyName() + " / " + AutoModerClient.getToggleKeyName(), 12);
+        context.drawText(this.textRenderer, keysLabel, c3x + 25, statsY + 9, COL_TEXT_PRIMARY, false);
+        context.drawText(this.textRenderer, "Меню / Пауза", c3x + 10, statsY + 26, COL_TEXT_MUTED, false);
+
+        // Список активных функций
+        int featY = winY + 146;
+        drawCard(context, cx, featY, cw, 110);
+        context.drawText(this.textRenderer, "Активные модули", cx + 12, featY + 10, COL_TEXT_PRIMARY, false);
+
+        String[] items = {
+                "Авто-наказания по чату (5.1, 5.12, 6.1, 6.2, 7.3–7.7, 9.8)",
+                "Проверка /banlist, /mutelist, /kicklist, /warnlist",
+                "Фильтр серверов 5.9, донатов 5.10 (/doninfo) и /alts 5.3",
+                "Команда /ww — телепорт и вызов на проверку (2 сек)"
+        };
+        for (int i = 0; i < items.length; i++) {
+            int iy = featY + 28 + i * 19;
+            drawCheckIcon(context, cx + 12, iy, COL_SUCCESS);
+            context.drawText(this.textRenderer, items[i], cx + 25, iy, COL_TEXT_MUTED, false);
+        }
     }
 
-    private HelpTopic getHoveredTopic(int mouseX, int mouseY) {
-        if (toggleModButton.isMouseOver(mouseX, mouseY)) {
-            return new HelpTopic(
-                    "Статус работы мода",
-                    "Включает или полностью ставит на паузу отслеживание буфера обмена.\n\nКогда мод включен, любое скопированное сообщение из чата или /banlist, /mutelist, /kicklist, /warnlist автоматически проверяется на нарушения.\n\nТакже переключается клавишей F8 прямо в игре."
-            );
-        }
-        if (nickField.isMouseOver(mouseX, mouseY) || nickField.isFocused()) {
-            return new HelpTopic(
-                    "Регистрация вашего ника",
-                    "Ваш игровой ник модератора на MasedWorld.\n\nИспользуется при проверке игроков по правилу 9.8 (/c join и /warp): мод пробивает /hist игрока по всем страницам и ищет ваши прошлые наказания, чтобы корректно выдать 9.8[1/2] (мут 30м) или 9.8[2/2] (бан 1ч)."
-            );
-        }
-        if (toggleWaitButton.isMouseOver(mouseX, mouseY)) {
-            return new HelpTopic(
-                    "Ожидание копирования причины",
-                    "В чате LiteBans наказание пишется в 2 строки:\n1) » Ник забанен донатером Ник\n2) » Причина: ...\n\nЕсли скопировать сначала 1-ю строку, мод будет ждать заданное время, пока вы скопируете 2-ю строку с причиной, после чего проверит её и накажет нарушителя."
-            );
-        }
-        if (delaySlider.isMouseOver(mouseX, mouseY)) {
-            return new HelpTopic(
-                    "Таймер ожидания (1–6 сек.)",
-                    "Сколько секунд мод ждёт копирования второй строки («» Причина: ...») после копирования первой строки наказания.\n\nМаксимум — 6 секунд. Если не успеть скопировать причину за это время, ожидание автоматически сбросится."
-            );
-        }
-        if (saveButton.isMouseOver(mouseX, mouseY)) {
-            return new HelpTopic(
-                    "Сохранение настроек",
-                    "Все изменения сохраняются автоматически в файл config/automoder.json и не сбрасываются после перезапуска Minecraft."
-            );
-        }
-        return new HelpTopic(
-                "Как пользоваться модом",
-                "Наведите курсор на любую настройку слева, чтобы прочитать её подробное описание.\n\n• Скопируйте строку из /banlist, /mutelist, /kicklist или /warnlist — мод сам снимет неверное наказание на нужном surv и накажет донатера.\n• Скопируйте сообщение игрока — мод проверит его на 5.1, 5.3 (/alts), 5.12, 6.1, 6.2, 7.3, 7.4, 7.5, 7.7 и 9.8 (включая ники с ~ через /realname)."
-        );
+    private void renderSettings(DrawContext context, int cx, int cw) {
+        drawCard(context, cx, winY + 42, cw, 50);
+        context.drawText(this.textRenderer, "Ник модератора (для сверки истории /hist по 9.8)", cx + 10, winY + 50, COL_TEXT_PRIMARY, false);
+
+        drawCard(context, cx, winY + 96, cw, 32);
+        context.drawText(this.textRenderer, "Мониторинг буфера обмена", cx + 10, winY + 108, COL_TEXT_PRIMARY, false);
+
+        drawCard(context, cx, winY + 134, cw, 32);
+        context.drawText(this.textRenderer, "Ожидание 2-й строки причины наказания", cx + 10, winY + 146, COL_TEXT_PRIMARY, false);
+
+        drawCard(context, cx, winY + 172, cw, 32);
+        context.drawText(this.textRenderer, "Время ожидания второй строки (сек.)", cx + 10, winY + 184, COL_TEXT_PRIMARY, false);
+        String secStr = AutoModerClient.config.waitSeconds + "с";
+        int sw = this.textRenderer.getWidth(secStr);
+        context.drawText(this.textRenderer, secStr, cx + cw - 51 - sw / 2, winY + 184, COL_ACCENT, false);
+
+        drawCard(context, cx, winY + 210, cw, 44);
+        context.drawText(this.textRenderer, "Горячие клавиши (из настроек игры):", cx + 10, winY + 219, COL_TEXT_PRIMARY, false);
+        String bindsInfo = "Меню: [" + AutoModerClient.getMenuKeyName() + "]  •  Пауза: [" + AutoModerClient.getToggleKeyName() + "]";
+        context.drawText(this.textRenderer, bindsInfo, cx + 10, winY + 235, COL_TEXT_MUTED, false);
     }
 
-    private Text getModStateText() {
-        return AutoModerClient.config.enabled
-                ? Text.literal("Статус мода: §a§lВКЛЮЧЕН")
-                : Text.literal("Статус мода: §c§lВЫКЛЮЧЕН");
+    private void renderRules(DrawContext context, int cx, int cw) {
+        int visible = Math.min(7, Math.max(0, AUTO_RULES.size() - rulesOffset));
+        for (int i = 0; i < visible; i++) {
+            RuleEntry entry = AUTO_RULES.get(rulesOffset + i);
+            int ry = winY + 42 + i * 32;
+            drawCard(context, cx, ry, cw, 28);
+
+            context.fill(cx + 6, ry + 6, cx + 56, ry + 22, COL_ACCENT_SOFT);
+            context.drawText(this.textRenderer, entry.code(), cx + 10, ry + 10, COL_ACCENT, false);
+
+            context.drawText(this.textRenderer, entry.title(), cx + 62, ry + 10, COL_TEXT_PRIMARY, false);
+
+            int aw = this.textRenderer.getWidth(entry.action());
+            context.drawText(this.textRenderer, entry.action(), cx + cw - aw - 8, ry + 10, COL_WARNING, false);
+        }
     }
 
-    private Text getWaitStateText() {
-        return AutoModerClient.config.waitForReason
-                ? Text.literal("Ожидание причины: §aВКЛ")
-                : Text.literal("Ожидание причины: §cВЫКЛ");
+    private static void drawCard(DrawContext ctx, int x, int y, int w, int h) {
+        ctx.fill(x, y, x + w, y + h, COL_CARD_BG);
+        drawBorder(ctx, x, y, w, h, COL_BORDER);
     }
 
-    @Override
-    public boolean shouldPause() {
-        return false;
+    private static void drawBorder(DrawContext ctx, int x, int y, int w, int h, int color) {
+        ctx.fill(x, y, x + w, y + 1, color);
+        ctx.fill(x, y + h - 1, x + w, y + h, color);
+        ctx.fill(x, y, x + 1, y + h, color);
+        ctx.fill(x + w - 1, y, x + w, y + h, color);
     }
 
-    private record HelpTopic(String title, String description) {}
+    private static String trimText(String text, int maxChars) {
+        if (text.length() <= maxChars) return text;
+        return text.substring(0, Math.max(0, maxChars - 1)) + "…";
+    }
 
-    private static class DelaySlider extends SliderWidget {
-        private int seconds;
+    private static void drawShieldIcon(DrawContext ctx, int x, int y, int col) {
+        ctx.fill(x + 2, y + 1, x + 10, y + 3, col);
+        ctx.fill(x + 1, y + 3, x + 11, y + 8, col);
+        ctx.fill(x + 2, y + 8, x + 10, y + 10, col);
+        ctx.fill(x + 4, y + 10, x + 8, y + 12, col);
+        ctx.fill(x + 5, y + 12, x + 7, y + 13, col);
+    }
 
-        public DelaySlider(int x, int y, int width, int height, int initialSeconds) {
-            super(x, y, width, height, Text.empty(), (initialSeconds - 1) / 5.0);
-            this.seconds = Math.max(1, Math.min(6, initialSeconds));
-            this.updateMessage();
+    private static void drawHomeIcon(DrawContext ctx, int x, int y, int col) {
+        ctx.fill(x + 4, y + 1, x + 6, y + 2, col);
+        ctx.fill(x + 3, y + 2, x + 7, y + 3, col);
+        ctx.fill(x + 2, y + 3, x + 8, y + 4, col);
+        ctx.fill(x + 1, y + 4, x + 9, y + 5, col);
+        ctx.fill(x + 2, y + 5, x + 8, y + 9, col);
+        ctx.fill(x + 4, y + 6, x + 6, y + 9, COL_SIDEBAR_BG);
+    }
+
+    private static void drawSettingsIcon(DrawContext ctx, int x, int y, int col) {
+        ctx.fill(x + 4, y, x + 6, y + 10, col);
+        ctx.fill(x, y + 4, x + 10, y + 6, col);
+        ctx.fill(x + 2, y + 2, x + 8, y + 8, col);
+        ctx.fill(x + 4, y + 4, x + 6, y + 6, COL_SIDEBAR_BG);
+    }
+
+    private static void drawRulesIcon(DrawContext ctx, int x, int y, int col) {
+        drawBorder(ctx, x + 1, y, 8, 10, col);
+        ctx.fill(x + 3, y + 2, x + 7, y + 3, col);
+        ctx.fill(x + 3, y + 4, x + 7, y + 5, col);
+        ctx.fill(x + 3, y + 6, x + 6, y + 7, col);
+    }
+
+    private static void drawUserIcon(DrawContext ctx, int x, int y, int col) {
+        ctx.fill(x + 3, y + 1, x + 7, y + 4, col);
+        ctx.fill(x + 2, y + 5, x + 8, y + 6, col);
+        ctx.fill(x + 1, y + 6, x + 9, y + 9, col);
+    }
+
+    private static void drawChatIcon(DrawContext ctx, int x, int y, int col) {
+        ctx.fill(x + 1, y + 1, x + 9, y + 7, col);
+        ctx.fill(x + 2, y + 7, x + 4, y + 9, col);
+    }
+
+    private static void drawKeyIcon(DrawContext ctx, int x, int y, int col) {
+        drawBorder(ctx, x + 1, y + 2, 4, 4, col);
+        ctx.fill(x + 5, y + 3, x + 9, y + 4, col);
+        ctx.fill(x + 7, y + 4, x + 8, y + 6, col);
+        ctx.fill(x + 8, y + 4, x + 9, y + 6, col);
+    }
+
+    private static void drawCheckIcon(DrawContext ctx, int x, int y, int col) {
+        ctx.fill(x + 1, y + 4, x + 2, y + 6, col);
+        ctx.fill(x + 2, y + 5, x + 4, y + 7, col);
+        ctx.fill(x + 4, y + 4, x + 5, y + 6, col);
+        ctx.fill(x + 5, y + 3, x + 6, y + 5, col);
+        ctx.fill(x + 6, y + 2, x + 7, y + 4, col);
+        ctx.fill(x + 7, y + 1, x + 8, y + 3, col);
+    }
+
+    private class FlatButton extends ButtonWidget {
+        private final String label;
+        private final boolean isClose;
+        private final int customBg;
+        private final int customText;
+
+        FlatButton(int x, int y, int w, int h, String label, boolean isClose, PressAction onPress) {
+            this(x, y, w, h, label, isClose,
+                    isClose ? COL_DANGER_SOFT : COL_CARD_BG,
+                    isClose ? COL_DANGER : COL_TEXT_PRIMARY,
+                    onPress);
+        }
+
+        FlatButton(int x, int y, int w, int h, String label, boolean isClose, int bgColor, int textColor, PressAction onPress) {
+            super(x, y, w, h, Text.literal(label), onPress, DEFAULT_NARRATION_SUPPLIER);
+            this.label = label;
+            this.isClose = isClose;
+            this.customBg = bgColor;
+            this.customText = textColor;
         }
 
         @Override
-        protected void updateMessage() {
-            this.setMessage(Text.literal("Время ожидания причины: §e" + this.seconds + " сек."));
+        protected void renderWidget(DrawContext context, int mouseX, int mouseY, float delta) {
+            int bg = this.isHovered()
+                    ? (isClose ? 0x44EF4444 : COL_CARD_HOVER)
+                    : customBg;
+            int border = this.isHovered()
+                    ? (isClose ? COL_DANGER : COL_ACCENT)
+                    : COL_BORDER;
+
+            context.fill(getX(), getY(), getX() + width, getY() + height, bg);
+            drawBorder(context, getX(), getY(), width, height, border);
+
+            int tw = textRenderer.getWidth(label);
+            int tx = getX() + (width - tw) / 2;
+            int ty = getY() + (height - 8) / 2;
+            context.drawText(textRenderer, label, tx, ty, customText, false);
+        }
+    }
+
+    private class SidebarTabButton extends ButtonWidget {
+        private final Tab tab;
+        private final boolean active;
+
+        SidebarTabButton(int x, int y, int w, int h, Tab tab, boolean active, PressAction onPress) {
+            super(x, y, w, h, Text.literal(tab.title), onPress, DEFAULT_NARRATION_SUPPLIER);
+            this.tab = tab;
+            this.active = active;
         }
 
         @Override
-        protected void applyValue() {
-            this.seconds = 1 + (int) Math.round(this.value * 5.0);
-            AutoModerClient.config.waitSeconds = this.seconds;
-            AutoModerClient.saveConfig();
+        protected void renderWidget(DrawContext context, int mouseX, int mouseY, float delta) {
+            if (active) {
+                context.fill(getX(), getY(), getX() + width, getY() + height, COL_CARD_HOVER);
+                context.fill(getX(), getY() + 4, getX() + 2, getY() + height - 4, COL_ACCENT);
+            } else if (this.isHovered()) {
+                context.fill(getX(), getY(), getX() + width, getY() + height, 0x18FFFFFF);
+            }
+
+            int iconColor = active ? COL_ACCENT : COL_TEXT_MUTED;
+            int textColor = active ? COL_TEXT_PRIMARY : COL_TEXT_MUTED;
+            int ix = getX() + 8;
+            int iy = getY() + 7;
+
+            switch (tab) {
+                case HOME -> drawHomeIcon(context, ix, iy, iconColor);
+                case SETTINGS -> drawSettingsIcon(context, ix, iy, iconColor);
+                case RULES -> drawRulesIcon(context, ix, iy, iconColor);
+            }
+
+            context.drawText(textRenderer, tab.title, getX() + 24, getY() + 8, textColor, false);
         }
     }
 }
