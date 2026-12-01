@@ -7,6 +7,7 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.Text;
 
+import java.util.ArrayList;
 import java.util.List;
 
 public class AutoModerScreen extends Screen {
@@ -38,6 +39,16 @@ public class AutoModerScreen extends Screen {
 
     private record RuleEntry(String code, String title, String action) {}
 
+    private record VisualButton(
+            int x, int y, int w, int h,
+            String label,
+            int bg, int hoverBg,
+            int border, int hoverBorder,
+            int textColor,
+            Tab tabIcon,
+            boolean activeTab
+    ) {}
+
     private static final List<RuleEntry> AUTO_RULES = List.of(
             new RuleEntry("5.1", "Признание в читах в чате", "Бан 30д"),
             new RuleEntry("5.3", "Сканирование /alts (из буфера)", "Бан навсегда"),
@@ -54,6 +65,7 @@ public class AutoModerScreen extends Screen {
             new RuleEntry("/ww", "Вызов на проверку из буфера", "/tpohere + чат (2с)")
     );
 
+    private final List<VisualButton> visualButtons = new ArrayList<>();
     private Tab currentTab = Tab.OVERVIEW;
     private int rulesOffset = 0;
     private String nickDraft = AutoModerClient.config.myNick;
@@ -76,33 +88,65 @@ public class AutoModerScreen extends Screen {
         rebuildWidgets();
     }
 
+    private void addFlatButton(int x, int y, int w, int h, String label, boolean isClose, ButtonWidget.PressAction onPress) {
+        addFlatButton(
+                x, y, w, h, label,
+                isClose ? COL_DANGER_SOFT : COL_CARD_BG,
+                isClose ? 0x44EF4444 : COL_CARD_HOVER,
+                COL_BORDER,
+                isClose ? COL_DANGER : COL_ACCENT,
+                isClose ? COL_DANGER : COL_TEXT_PRIMARY,
+                onPress
+        );
+    }
+
+    private void addFlatButton(int x, int y, int w, int h, String label, int bg, int textColor, ButtonWidget.PressAction onPress) {
+        addFlatButton(x, y, w, h, label, bg, COL_CARD_HOVER, COL_BORDER, COL_ACCENT, textColor, onPress);
+    }
+
+    private void addFlatButton(int x, int y, int w, int h, String label, int bg, int hoverBg, int border, int hoverBorder, int textColor, ButtonWidget.PressAction onPress) {
+        ButtonWidget widget = ButtonWidget.builder(Text.literal(label), onPress)
+                .dimensions(x, y, w, h)
+                .build();
+        this.addSelectableChild(widget);
+        visualButtons.add(new VisualButton(x, y, w, h, label, bg, hoverBg, border, hoverBorder, textColor, null, false));
+    }
+
+    private void addTabButton(int x, int y, int w, int h, Tab tab, boolean active, ButtonWidget.PressAction onPress) {
+        ButtonWidget widget = ButtonWidget.builder(Text.literal(tab.title), onPress)
+                .dimensions(x, y, w, h)
+                .build();
+        this.addSelectableChild(widget);
+        visualButtons.add(new VisualButton(
+                x, y, w, h, tab.title,
+                active ? COL_CARD_HOVER : 0x00000000,
+                active ? COL_CARD_HOVER : 0x18FFFFFF,
+                0x00000000, 0x00000000,
+                active ? COL_TEXT_PRIMARY : COL_TEXT_MUTED,
+                tab, active
+        ));
+    }
+
     private void rebuildWidgets() {
         this.clearChildren();
+        visualButtons.clear();
 
         int cx = winX + sidebarW + 16;
         int cw = winW - sidebarW - 32;
 
         // Кнопка закрытия
-        this.addDrawableChild(new FlatButton(
-                winX + winW - 28, winY + 10, 18, 18,
-                "✕", true,
-                btn -> this.close()
-        ));
+        addFlatButton(winX + winW - 28, winY + 10, 18, 18, "✕", true, btn -> this.close());
 
         // Вкладки сайдбара
         Tab[] tabs = Tab.values();
         for (int i = 0; i < tabs.length; i++) {
             Tab tab = tabs[i];
             int by = winY + 52 + i * 28;
-            this.addDrawableChild(new SidebarTabButton(
-                    winX + 8, by, sidebarW - 16, 24,
-                    tab, currentTab == tab,
-                    btn -> {
-                        currentTab = tab;
-                        rulesOffset = 0;
-                        rebuildWidgets();
-                    }
-            ));
+            addTabButton(winX + 8, by, sidebarW - 16, 24, tab, currentTab == tab, btn -> {
+                currentTab = tab;
+                rulesOffset = 0;
+                rebuildWidgets();
+            });
         }
 
         switch (currentTab) {
@@ -114,10 +158,9 @@ public class AutoModerScreen extends Screen {
 
     private void initOverview(int cx, int cw) {
         boolean on = AutoModerClient.config.enabled;
-        this.addDrawableChild(new FlatButton(
+        addFlatButton(
                 cx + cw - 92, winY + 54, 82, 22,
                 on ? "● ВКЛЮЧЕН" : "○ НА ПАУЗЕ",
-                false,
                 on ? COL_SUCCESS_SOFT : COL_DANGER_SOFT,
                 on ? COL_SUCCESS : COL_DANGER,
                 btn -> {
@@ -125,20 +168,18 @@ public class AutoModerScreen extends Screen {
                     AutoModerClient.saveConfig();
                     rebuildWidgets();
                 }
-        ));
+        );
 
         int halfW = (cw - 10) / 2;
         int bottomY = winY + winH - 36;
-        this.addDrawableChild(new FlatButton(
-                cx, bottomY, halfW, 24,
-                "Авто-правила", false,
-                btn -> { currentTab = Tab.RULES; rebuildWidgets(); }
-        ));
-        this.addDrawableChild(new FlatButton(
-                cx + halfW + 10, bottomY, halfW, 24,
-                "Настройки", false,
-                btn -> { currentTab = Tab.SETTINGS; rebuildWidgets(); }
-        ));
+        addFlatButton(cx, bottomY, halfW, 24, "Авто-правила", false, btn -> {
+            currentTab = Tab.RULES;
+            rebuildWidgets();
+        });
+        addFlatButton(cx + halfW + 10, bottomY, halfW, 24, "Настройки", false, btn -> {
+            currentTab = Tab.SETTINGS;
+            rebuildWidgets();
+        });
     }
 
     private void initSettings(int cx, int cw) {
@@ -148,21 +189,21 @@ public class AutoModerScreen extends Screen {
         nickField.setChangedListener(s -> nickDraft = s);
         this.addDrawableChild(nickField);
 
-        this.addDrawableChild(new FlatButton(
+        addFlatButton(
                 cx + cw - 86, winY + 64, 76, 20,
-                "Сохранить", false,
+                "Сохранить",
                 COL_ACCENT_SOFT, COL_ACCENT,
                 btn -> {
                     AutoModerClient.config.myNick = nickDraft.trim();
                     AutoModerClient.saveConfig();
                     rebuildWidgets();
                 }
-        ));
+        );
 
         boolean enabled = AutoModerClient.config.enabled;
-        this.addDrawableChild(new FlatButton(
+        addFlatButton(
                 cx + cw - 92, winY + 102, 82, 20,
-                enabled ? "ВКЛЮЧЕН" : "ВЫКЛЮЧЕН", false,
+                enabled ? "ВКЛЮЧЕН" : "ВЫКЛЮЧЕН",
                 enabled ? COL_SUCCESS_SOFT : COL_DANGER_SOFT,
                 enabled ? COL_SUCCESS : COL_DANGER,
                 btn -> {
@@ -170,12 +211,12 @@ public class AutoModerScreen extends Screen {
                     AutoModerClient.saveConfig();
                     rebuildWidgets();
                 }
-        ));
+        );
 
         boolean wait = AutoModerClient.config.waitForReason;
-        this.addDrawableChild(new FlatButton(
+        addFlatButton(
                 cx + cw - 92, winY + 140, 82, 20,
-                wait ? "ВКЛ" : "ВЫКЛ", false,
+                wait ? "ВКЛ" : "ВЫКЛ",
                 wait ? COL_SUCCESS_SOFT : COL_CARD_BG,
                 wait ? COL_SUCCESS : COL_TEXT_MUTED,
                 btn -> {
@@ -183,63 +224,50 @@ public class AutoModerScreen extends Screen {
                     AutoModerClient.saveConfig();
                     rebuildWidgets();
                 }
-        ));
+        );
 
-        this.addDrawableChild(new FlatButton(
-                cx + cw - 92, winY + 178, 22, 20, "-", false,
-                btn -> {
-                    if (AutoModerClient.config.waitSeconds > 1) {
-                        AutoModerClient.config.waitSeconds--;
-                        AutoModerClient.saveConfig();
-                        rebuildWidgets();
-                    }
-                }
-        ));
-        this.addDrawableChild(new FlatButton(
-                cx + cw - 32, winY + 178, 22, 20, "+", false,
-                btn -> {
-                    if (AutoModerClient.config.waitSeconds < 6) {
-                        AutoModerClient.config.waitSeconds++;
-                        AutoModerClient.saveConfig();
-                        rebuildWidgets();
-                    }
-                }
-        ));
+        addFlatButton(cx + cw - 92, winY + 178, 22, 20, "-", false, btn -> {
+            if (AutoModerClient.config.waitSeconds > 1) {
+                AutoModerClient.config.waitSeconds--;
+                AutoModerClient.saveConfig();
+                rebuildWidgets();
+            }
+        });
+        addFlatButton(cx + cw - 32, winY + 178, 22, 20, "+", false, btn -> {
+            if (AutoModerClient.config.waitSeconds < 6) {
+                AutoModerClient.config.waitSeconds++;
+                AutoModerClient.saveConfig();
+                rebuildWidgets();
+            }
+        });
 
-        // Переход в настройки управления Minecraft для переназначения клавиш
-        this.addDrawableChild(new FlatButton(
+        addFlatButton(
                 cx + cw - 134, winY + 222, 124, 22,
-                "Настроить клавиши...", false,
+                "Настроить клавиши...",
                 COL_ACCENT_SOFT, COL_ACCENT,
                 btn -> {
                     if (client != null) {
                         client.setScreen(new KeybindsScreen(this, client.options));
                     }
                 }
-        ));
+        );
     }
 
     private void initRules(int cx, int cw) {
         int bottomY = winY + winH - 34;
-        this.addDrawableChild(new FlatButton(
-                cx, bottomY, 80, 22, "▲ Вверх", false,
-                btn -> {
-                    if (rulesOffset > 0) {
-                        rulesOffset--;
-                        rebuildWidgets();
-                    }
-                }
-        ));
-        this.addDrawableChild(new FlatButton(
-                cx + 88, bottomY, 80, 22, "▼ Вниз", false,
-                btn -> {
-                    int maxOffset = Math.max(0, AUTO_RULES.size() - 7);
-                    if (rulesOffset < maxOffset) {
-                        rulesOffset++;
-                        rebuildWidgets();
-                    }
-                }
-        ));
+        addFlatButton(cx, bottomY, 80, 22, "▲ Вверх", false, btn -> {
+            if (rulesOffset > 0) {
+                rulesOffset--;
+                rebuildWidgets();
+            }
+        });
+        addFlatButton(cx + 88, bottomY, 80, 22, "▼ Вниз", false, btn -> {
+            int maxOffset = Math.max(0, AUTO_RULES.size() - 7);
+            if (rulesOffset < maxOffset) {
+                rulesOffset++;
+                rebuildWidgets();
+            }
+        });
     }
 
     @Override
@@ -285,16 +313,52 @@ public class AutoModerScreen extends Screen {
             case RULES -> renderRules(context, cx, cw);
         }
 
+        // Отрисовка всех кастомных кнопок
+        renderCustomButtons(context, mouseX, mouseY);
+
+        // Отрисовка текстовых полей (TextFieldWidget)
         super.render(context, mouseX, mouseY, delta);
     }
 
+    private void renderCustomButtons(DrawContext context, int mouseX, int mouseY) {
+        for (VisualButton b : visualButtons) {
+            boolean hovered = mouseX >= b.x() && mouseX < b.x() + b.w() && mouseY >= b.y() && mouseY < b.y() + b.h();
+            int bg = hovered ? b.hoverBg() : b.bg();
+            if ((bg >>> 24) > 0) {
+                context.fill(b.x(), b.y(), b.x() + b.w(), b.y() + b.h(), bg);
+            }
+
+            if (b.tabIcon() != null) {
+                if (b.activeTab()) {
+                    context.fill(b.x(), b.y() + 4, b.x() + 2, b.y() + b.h() - 4, COL_ACCENT);
+                }
+                int iconColor = b.activeTab() ? COL_ACCENT : COL_TEXT_MUTED;
+                int ix = b.x() + 8;
+                int iy = b.y() + 7;
+                switch (b.tabIcon()) {
+                    case OVERVIEW -> drawHomeIcon(context, ix, iy, iconColor);
+                    case SETTINGS -> drawSettingsIcon(context, ix, iy, iconColor);
+                    case RULES -> drawRulesIcon(context, ix, iy, iconColor);
+                }
+                context.drawText(this.textRenderer, b.label(), b.x() + 24, b.y() + 8, b.textColor(), false);
+            } else {
+                int border = hovered ? b.hoverBorder() : b.border();
+                if ((border >>> 24) > 0) {
+                    drawBorder(context, b.x(), b.y(), b.w(), b.h(), border);
+                }
+                int tw = this.textRenderer.getWidth(b.label());
+                int tx = b.x() + (b.w() - tw) / 2;
+                int ty = b.y() + (b.h() - 8) / 2;
+                context.drawText(this.textRenderer, b.label(), tx, ty, b.textColor(), false);
+            }
+        }
+    }
+
     private void renderOverview(DrawContext context, int cx, int cw) {
-        // Карточка статуса
         drawCard(context, cx, winY + 44, cw, 42);
         context.drawText(this.textRenderer, "AutoModer", cx + 12, winY + 52, COL_TEXT_PRIMARY, false);
         context.drawText(this.textRenderer, "Авто-обработка нарушений из буфера обмена", cx + 12, winY + 65, COL_TEXT_MUTED, false);
 
-        // 3 карточки показателей
         int gap = 8;
         int cardW = (cw - gap * 2) / 3;
         int statsY = winY + 94;
@@ -317,7 +381,6 @@ public class AutoModerScreen extends Screen {
         context.drawText(this.textRenderer, keysLabel, c3x + 25, statsY + 9, COL_TEXT_PRIMARY, false);
         context.drawText(this.textRenderer, "Меню / Пауза", c3x + 10, statsY + 26, COL_TEXT_MUTED, false);
 
-        // Список активных функций
         int featY = winY + 146;
         drawCard(context, cx, featY, cw, 110);
         context.drawText(this.textRenderer, "Активные модули", cx + 12, featY + 10, COL_TEXT_PRIMARY, false);
@@ -447,79 +510,5 @@ public class AutoModerScreen extends Screen {
         ctx.fill(x + 5, y + 3, x + 6, y + 5, col);
         ctx.fill(x + 6, y + 2, x + 7, y + 4, col);
         ctx.fill(x + 7, y + 1, x + 8, y + 3, col);
-    }
-
-    private class FlatButton extends ButtonWidget {
-        private final String label;
-        private final boolean isClose;
-        private final int customBg;
-        private final int customText;
-
-        FlatButton(int x, int y, int w, int h, String label, boolean isClose, PressAction onPress) {
-            this(x, y, w, h, label, isClose,
-                    isClose ? COL_DANGER_SOFT : COL_CARD_BG,
-                    isClose ? COL_DANGER : COL_TEXT_PRIMARY,
-                    onPress);
-        }
-
-        FlatButton(int x, int y, int w, int h, String label, boolean isClose, int bgColor, int textColor, PressAction onPress) {
-            super(x, y, w, h, Text.literal(label), onPress, DEFAULT_NARRATION_SUPPLIER);
-            this.label = label;
-            this.isClose = isClose;
-            this.customBg = bgColor;
-            this.customText = textColor;
-        }
-
-        @Override
-        protected void renderWidget(DrawContext context, int mouseX, int mouseY, float delta) {
-            int bg = this.isHovered()
-                    ? (isClose ? 0x44EF4444 : COL_CARD_HOVER)
-                    : customBg;
-            int border = this.isHovered()
-                    ? (isClose ? COL_DANGER : COL_ACCENT)
-                    : COL_BORDER;
-
-            context.fill(getX(), getY(), getX() + width, getY() + height, bg);
-            drawBorder(context, getX(), getY(), width, height, border);
-
-            int tw = textRenderer.getWidth(label);
-            int tx = getX() + (width - tw) / 2;
-            int ty = getY() + (height - 8) / 2;
-            context.drawText(textRenderer, label, tx, ty, customText, false);
-        }
-    }
-
-    private class SidebarTabButton extends ButtonWidget {
-        private final Tab tab;
-        private final boolean active;
-
-        SidebarTabButton(int x, int y, int w, int h, Tab tab, boolean active, PressAction onPress) {
-            super(x, y, w, h, Text.literal(tab.title), onPress, DEFAULT_NARRATION_SUPPLIER);
-            this.tab = tab;
-            this.active = active;
-        }
-
-        @Override
-        protected void renderWidget(DrawContext context, int mouseX, int mouseY, float delta) {
-            if (active) {
-                context.fill(getX(), getY(), getX() + width, getY() + height, COL_CARD_HOVER);
-                context.fill(getX(), getY() + 4, getX() + 2, getY() + height - 4, COL_ACCENT);
-            } else if (this.isHovered()) {
-                context.fill(getX(), getY(), getX() + width, getY() + height, 0x18FFFFFF);
-            }
-
-            int iconColor = active ? COL_ACCENT : COL_TEXT_MUTED;
-            int textColor = active ? COL_TEXT_PRIMARY : COL_TEXT_MUTED;
-            int ix = getX() + 8;
-            int iy = getY() + 7;
-
-            switch (tab) {
-                case HOME -> drawHomeIcon(context, ix, iy, iconColor);
-                case SETTINGS -> drawSettingsIcon(context, ix, iy, iconColor);
-                case RULES -> drawRulesIcon(context, ix, iy, iconColor);
-            }
-
-            context.drawText(textRenderer, tab.title, getX() + 24, getY() + 8, textColor, false);
-        }
     }
 }
