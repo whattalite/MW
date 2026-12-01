@@ -590,7 +590,7 @@ public class AutoModerClient implements ClientModInitializer {
 
         if (STRONG_INSULT_61.matcher(msg).find()) {
             MinecraftClient client = MinecraftClient.getInstance();
-            client.execute(() -> client.setScreen(new ChatScreen("/mute " + nick + " 1h 6.1")));
+            client.execute(() -> client.setScreen(new ChatScreen("/mute " + nick + " 1h 6.1", false)));
             return;
         }
 
