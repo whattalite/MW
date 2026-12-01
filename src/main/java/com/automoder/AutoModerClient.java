@@ -701,7 +701,9 @@ public class AutoModerClient implements ClientModInitializer {
             this.lastLineMs = startedMs;
         }
     }
-}/ban possible9 5.3 server:survpackage com.automoder;
+}
+
+package com.automoder;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
