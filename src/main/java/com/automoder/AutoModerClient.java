@@ -32,8 +32,8 @@ public class AutoModerClient implements ClientModInitializer {
     private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("automoder.json");
 
     static ModConfig config = new ModConfig();
-    private static KeyBinding toggleKey;
-    private static KeyBinding menuKey;
+    static KeyBinding toggleKey;
+    static KeyBinding menuKey;
 
     private static String lastClipboard = "";
     private static boolean clipboardInitialized = false;
@@ -41,6 +41,9 @@ public class AutoModerClient implements ClientModInitializer {
     // Очередь команд для защиты от антиспама сервера
     private static final Queue<String> commandQueue = new ArrayDeque<>();
     private static long lastCommandSentMs = 0;
+
+    // Отложенное сообщение в чат для /ww
+    private static PendingChatMessage pendingWwMessage = null;
 
     // Ожидание второй строки причины наказания
     private static PendingBroadcast pendingBroadcast = null;
@@ -60,7 +63,7 @@ public class AutoModerClient implements ClientModInitializer {
             "kekey", "whattal1te", "kwickie", "l808", "iq_xlebywka"
     );
 
-    // Разрешенные сервера для 5.9 (остальные surv-1, surv-4, surv-5, surv-7 -> бан 5.12)
+    // Разрешенные сервера для 5.9 (остальные -> бан 5.12)
     private static final Set<String> ALLOWED_59_SERVERS = Set.of(
             "surv-2", "surv-3", "surv-6", "surv-8"
     );
@@ -93,7 +96,7 @@ public class AutoModerClient implements ClientModInitializer {
             Pattern.CASE_INSENSITIVE
     );
 
-    // Сканирование /alts: [00:39:56] ** Сканируем игрока possible9, 1 адресов [Онлайн]
+    // Сканирование /alts
     private static final Pattern ALTS_SCAN_PATTERN = Pattern.compile(
             "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:\\*\\*\\s*)?Сканируем игрока\\s+([A-Za-z0-9_]{3,20})",
             Pattern.CASE_INSENSITIVE
@@ -112,6 +115,8 @@ public class AutoModerClient implements ClientModInitializer {
             "Список наказаний, полученных игроком\\s+(\\S+)\\s*\\(страница\\s+(\\d+)\\s+из\\s+(\\d+)\\)",
             Pattern.CASE_INSENSITIVE
     );
+
+    private static final Pattern NICK_EXTRACT_PATTERN = Pattern.compile("([A-Za-z0-9_]{3,20})");
 
     // Паттерны нарушений
     private static final Pattern FAMILY_INSULT = Pattern.compile(
@@ -159,6 +164,14 @@ public class AutoModerClient implements ClientModInitializer {
             Pattern.CASE_INSENSITIVE
     );
 
+    static String getToggleKeyName() {
+        return toggleKey != null ? toggleKey.getBoundKeyLocalizedText().getString() : "F8";
+    }
+
+    static String getMenuKeyName() {
+        return menuKey != null ? menuKey.getBoundKeyLocalizedText().getString() : "RShift";
+    }
+
     @Override
     public void onInitializeClient() {
         loadConfig();
@@ -185,54 +198,80 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     private void registerCommands() {
-        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
-                dispatcher.register(ClientCommandManager.literal("automoder")
-                        .executes(ctx -> {
-                            MinecraftClient client = MinecraftClient.getInstance();
-                            client.send(() -> client.setScreen(new AutoModerScreen()));
-                            return 1;
-                        })
-                        .then(ClientCommandManager.literal("reg")
-                                .then(ClientCommandManager.argument("nick", StringArgumentType.word())
-                                        .executes(ctx -> {
-                                            config.myNick = StringArgumentType.getString(ctx, "nick");
-                                            saveConfig();
-                                            info("Ник модератора зарегистрирован: §a" + config.myNick);
-                                            return 1;
-                                        })))
-                        .then(ClientCommandManager.literal("toggle")
-                                .executes(ctx -> {
-                                    config.enabled = !config.enabled;
-                                    saveConfig();
-                                    info("Статус мода: " + (config.enabled ? "§aВКЛ" : "§cВЫКЛ"));
-                                    return 1;
-                                }))
-                        .then(ClientCommandManager.literal("wait")
-                                .then(ClientCommandManager.argument("state", StringArgumentType.word())
-                                        .executes(ctx -> {
-                                            String st = StringArgumentType.getString(ctx, "state").toLowerCase();
-                                            config.waitForReason = st.equals("on") || st.equals("true") || st.equals("вкл");
-                                            saveConfig();
-                                            info("Ожидание копирования причины: " + (config.waitForReason ? "§aВКЛ" : "§cВЫКЛ"));
-                                            return 1;
-                                        })))
-                        .then(ClientCommandManager.literal("delay")
-                                .then(ClientCommandManager.argument("seconds", IntegerArgumentType.integer(1, 6))
-                                        .executes(ctx -> {
-                                            config.waitSeconds = IntegerArgumentType.getInteger(ctx, "seconds");
-                                            saveConfig();
-                                            info("Время ожидания причины: §e" + config.waitSeconds + " сек.");
-                                            return 1;
-                                        })))
-                        .then(ClientCommandManager.literal("status")
-                                .executes(ctx -> {
-                                    info("Мод: " + (config.enabled ? "§aВКЛ" : "§cВЫКЛ")
-                                            + " §7| Ник: §f" + (config.myNick.isEmpty() ? "§cНЕ УКАЗАН" : config.myNick)
-                                            + " §7| Ожидание причины: " + (config.waitForReason ? "§aВКЛ (" + config.waitSeconds + "с)" : "§cВЫКЛ"));
-                                    return 1;
-                                }))
-                )
-        );
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+            // Команда вызова на проверку /ww
+            dispatcher.register(ClientCommandManager.literal("ww")
+                    .executes(ctx -> {
+                        MinecraftClient client = MinecraftClient.getInstance();
+                        if (client.player == null || client.getNetworkHandler() == null) return 0;
+
+                        String rawClip = client.keyboard.getClipboard();
+                        if (rawClip == null) rawClip = "";
+                        String cleanClip = stripColors(rawClip).trim();
+
+                        Matcher m = NICK_EXTRACT_PATTERN.matcher(cleanClip);
+                        if (!m.find()) {
+                            info("§cВ буфере обмена не найден ник игрока для /ww.");
+                            return 0;
+                        }
+
+                        String targetNick = m.group(1);
+                        client.getNetworkHandler().sendChatCommand("tpohere " + targetNick);
+
+                        String announceText = targetNick + " Приветствую, необходимо добавиться в дискорд для проведения проверки на запрещённые модификаторы, юз: yostaaa | У вас есть 5 минут чтобы оставить заявку | В Случае ОТКАЗА/ИГНОРИРОВАНИЯ просьбы пройти на проверку = моментальная блокировка";
+                        pendingWwMessage = new PendingChatMessage(announceText, System.currentTimeMillis() + 2000L);
+                        return 1;
+                    })
+            );
+
+            // Команды управления модом /automoder
+            dispatcher.register(ClientCommandManager.literal("automoder")
+                    .executes(ctx -> {
+                        MinecraftClient client = MinecraftClient.getInstance();
+                        client.send(() -> client.setScreen(new AutoModerScreen()));
+                        return 1;
+                    })
+                    .then(ClientCommandManager.literal("reg")
+                            .then(ClientCommandManager.argument("nick", StringArgumentType.word())
+                                    .executes(ctx -> {
+                                        config.myNick = StringArgumentType.getString(ctx, "nick");
+                                        saveConfig();
+                                        info("Ник модератора зарегистрирован: §a" + config.myNick);
+                                        return 1;
+                                    })))
+                    .then(ClientCommandManager.literal("toggle")
+                            .executes(ctx -> {
+                                config.enabled = !config.enabled;
+                                saveConfig();
+                                info("Статус мода: " + (config.enabled ? "§aВКЛ" : "§cВЫКЛ"));
+                                return 1;
+                            }))
+                    .then(ClientCommandManager.literal("wait")
+                            .then(ClientCommandManager.argument("state", StringArgumentType.word())
+                                    .executes(ctx -> {
+                                        String st = StringArgumentType.getString(ctx, "state").toLowerCase();
+                                        config.waitForReason = st.equals("on") || st.equals("true") || st.equals("вкл");
+                                        saveConfig();
+                                        info("Ожидание копирования причины: " + (config.waitForReason ? "§aВКЛ" : "§cВЫКЛ"));
+                                        return 1;
+                                    })))
+                    .then(ClientCommandManager.literal("delay")
+                            .then(ClientCommandManager.argument("seconds", IntegerArgumentType.integer(1, 6))
+                                    .executes(ctx -> {
+                                        config.waitSeconds = IntegerArgumentType.getInteger(ctx, "seconds");
+                                        saveConfig();
+                                        info("Время ожидания причины: §e" + config.waitSeconds + " сек.");
+                                        return 1;
+                                    })))
+                    .then(ClientCommandManager.literal("status")
+                            .executes(ctx -> {
+                                info("Мод: " + (config.enabled ? "§aВКЛ" : "§cВЫКЛ")
+                                        + " §7| Ник: §f" + (config.myNick.isEmpty() ? "§cНЕ УКАЗАН" : config.myNick)
+                                        + " §7| Ожидание причины: " + (config.waitForReason ? "§aВКЛ (" + config.waitSeconds + "с)" : "§cВЫКЛ"));
+                                return 1;
+                            }))
+            );
+        });
     }
 
     private void registerTickListener() {
@@ -250,6 +289,15 @@ public class AutoModerClient implements ClientModInitializer {
             }
 
             long now = System.currentTimeMillis();
+
+            // Отправка отложенного сообщения в чат после /ww (через 2 сек)
+            if (pendingWwMessage != null && now >= pendingWwMessage.sendAtMs) {
+                String msgToSend = pendingWwMessage.text;
+                pendingWwMessage = null;
+                if (client.getNetworkHandler() != null) {
+                    client.getNetworkHandler().sendChatMessage(msgToSend);
+                }
+            }
 
             // Отправка очереди команд с интервалом 150 мс
             if (!commandQueue.isEmpty() && now - lastCommandSentMs >= 150) {
@@ -397,7 +445,7 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     private void handleClipboardText(String text) {
-        // Проверка 0: Строка сканирования /alts ("** Сканируем игрока nick, ...") -> /ban nick 5.3 server:surv
+        // Проверка 0: Строка сканирования /alts -> /ban nick 5.3 server:surv
         Matcher altsMatcher = ALTS_SCAN_PATTERN.matcher(text);
         if (altsMatcher.find()) {
             String targetNick = altsMatcher.group(1);
@@ -487,11 +535,11 @@ public class AutoModerClient implements ClientModInitializer {
             info("Наказание выдано модератором/хелпером §e" + issuer + "§7 — проигнорировано.");
             return;
         }
-    
+
         if (evaluatePunishmentReason(target, action, issuer, reason, server)) {
             return;
         }
-    
+
         if (action.equals("забанен") && reason.contains("5.9")) {
             if (!ALLOWED_59_SERVERS.contains(server)) {
                 unpunish(target, action, server);
@@ -501,13 +549,13 @@ public class AutoModerClient implements ClientModInitializer {
             }
             return;
         }
-    
+
         if (action.equals("забанен") && reason.contains("5.10")) {
             pendingDoninfo = new PendingDoninfo(target, issuer, server, System.currentTimeMillis());
             enqueueCommand("doninfo " + target);
             return;
         }
-    
+
         unpunish(target, action, server);
         String fallbackCmd = switch (action) {
             case "забанен" -> "ban " + issuer + " 4h 5.12 server:" + server;
@@ -606,7 +654,7 @@ public class AutoModerClient implements ClientModInitializer {
 
         if (WARP_OR_CLAN_98.matcher(msg).find()) {
             if (config.myNick == null || config.myNick.isBlank()) {
-                info("§cСначала укажи свой ник в меню (Right Shift) или через §e/automoder reg <ник>");
+                info("§cСначала укажи свой ник в меню (" + getMenuKeyName() + ") или через §e/automoder reg <ник>");
                 return;
             }
             pendingHist = new PendingHist(nick, System.currentTimeMillis());
@@ -686,6 +734,7 @@ public class AutoModerClient implements ClientModInitializer {
         int waitSeconds = 4;
     }
 
+    private record PendingChatMessage(String text, long sendAtMs) {}
     private record PendingBroadcast(String target, String action, String issuer, long createdMs) {}
     private record PendingRealname(String fakeNick, String messageText, long createdMs) {}
     private record PendingDoninfo(String target, String issuer, String server, long createdMs) {}
