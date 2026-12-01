@@ -79,7 +79,7 @@ public class AutoModerClient implements ClientModInitializer {
 
     // Регулярные выражения под форматы LiteBans
     private static final Pattern LIST_PATTERN = Pattern.compile(
-            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?-\\s*(\\S+)\\s+(забанен|замучен|кикнут|предупрежден)\\s+(донатером|модератором)\\s+(\\S+)\\s+в\\s+\\d{2}\\.\\d{2}\\.\\d{4}\\s+\\d{2}:\\d{2}(?:\\s+на\\s+.*?)?\\s+по причине:\\s*'(.*?)'\\s*\\(#(surv-\\d+)\\)(?:\\s*\\[(активен|истек)\\])?",
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?-\\s*(\\S+)\\s+(забанен|замучен|кикнут|предупрежден)\\s+(донатером|модератором)\\s+(\\S+)\\s+в\\s+\\d{2}\\.\\d{2}\\.\\d{4}\\s+\\d{2}:\\d{2}(?:\\s+на\\s+.*?)?\\s+по причине:\\s*'(.*?)'\\s*\\(#([a-z0-9-]+)\\)(?:\\s*\\[(активен|истек)\\])?",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL
     );
 
@@ -487,11 +487,11 @@ public class AutoModerClient implements ClientModInitializer {
             info("Наказание выдано модератором/хелпером §e" + issuer + "§7 — проигнорировано.");
             return;
         }
-
+    
         if (evaluatePunishmentReason(target, action, issuer, reason, server)) {
             return;
         }
-
+    
         if (action.equals("забанен") && reason.contains("5.9")) {
             if (!ALLOWED_59_SERVERS.contains(server)) {
                 unpunish(target, action, server);
@@ -501,17 +501,22 @@ public class AutoModerClient implements ClientModInitializer {
             }
             return;
         }
-
+    
         if (action.equals("забанен") && reason.contains("5.10")) {
             pendingDoninfo = new PendingDoninfo(target, issuer, server, System.currentTimeMillis());
             enqueueCommand("doninfo " + target);
             return;
         }
-
-        if (action.equals("забанен")) {
-            unpunish(target, action, server);
-            enqueueCommand("ban " + issuer + " 4h 5.12 server:" + server);
-        }
+    
+        unpunish(target, action, server);
+        String fallbackCmd = switch (action) {
+            case "забанен" -> "ban " + issuer + " 4h 5.12 server:" + server;
+            case "замучен" -> "ban " + issuer + " 2h 5.13 server:" + server;
+            case "кикнут" -> "ban " + issuer + " 1h 5.14 server:" + server;
+            case "предупрежден" -> "ban " + issuer + " 30m 5.15 server:" + server;
+            default -> "ban " + issuer + " 4h 5.12 server:" + server;
+        };
+        enqueueCommand(fallbackCmd);
     }
 
     private boolean evaluatePunishmentReason(String target, String action, String issuer, String reason, String server) {
