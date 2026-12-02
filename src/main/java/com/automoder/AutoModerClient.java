@@ -86,18 +86,20 @@ public class AutoModerClient implements ClientModInitializer {
     );
 
     private enum DonatorActionType {
-        BAN("4h", "5.12", FORBIDDEN_BAN_RULES),
-        MUTE("2h", "5.13", FORBIDDEN_MUTE_RULES),
-        KICK("1h", "5.14", FORBIDDEN_KICK_RULES),
-        WARN("30m", "5.15", FORBIDDEN_WARN_RULES);
+        BAN("4h", "5.12", "unban", FORBIDDEN_BAN_RULES),
+        MUTE("2h", "5.13", "unmute", FORBIDDEN_MUTE_RULES),
+        KICK("1h", "5.14", null, FORBIDDEN_KICK_RULES),
+        WARN("30m", "5.15", "unwarn", FORBIDDEN_WARN_RULES);
 
         final String duration;
         final String ruleCode;
+        final String revokeCmd;
         final Set<String> forbiddenRules;
 
-        DonatorActionType(String duration, String ruleCode, Set<String> forbiddenRules) {
+        DonatorActionType(String duration, String ruleCode, String revokeCmd, Set<String> forbiddenRules) {
             this.duration = duration;
             this.ruleCode = ruleCode;
+            this.revokeCmd = revokeCmd;
             this.forbiddenRules = forbiddenRules;
         }
 
@@ -122,22 +124,22 @@ public class AutoModerClient implements ClientModInitializer {
             Pattern.CASE_INSENSITIVE
     );
 
-    // 1-я строка из чата: "<Ник> был забанен/замучен/кикнут/предупрежден <Должность> <Ник>"
+    // 1-я строка из чата: "<Пострадавший> был забанен/замучен/кикнут/предупрежден <Должность> <Донатер>"
     private static final Pattern PUNISH_HEADER_PATTERN = Pattern.compile(
-            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*[A-Za-z0-9_]{3,20}\\s+(?:был\\s+)?(забанен|замучен|кикнут|предупрежд[её]н)\\s+([А-Яа-яЁёA-Za-z]+)\\s+([A-Za-z0-9_]{3,20})",
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*([A-Za-z0-9_]{3,20})\\s+(?:был\\s+)?(забанен|замучен|кикнут|предупрежд[её]н)\\s+([А-Яа-яЁёA-Za-z]+)\\s+([A-Za-z0-9_]{3,20})",
             Pattern.CASE_INSENSITIVE
     );
 
     // Строки из /kicklist, /banlist, /mutelist, /warnlist:
-    // 1) "Target забанен/замучен/кикнут/предупрежден (игроком/Роль) Issuer ..."
+    // 1) "Victim забанен/замучен/кикнут/предупрежден (игроком/Роль) Issuer ..."
     private static final Pattern LIST_PASSIVE_PATTERN = Pattern.compile(
-            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:#\\d+\\s*)?(?:Игрок\\s+)?[A-Za-z0-9_]{3,20}\\s+(?:был\\s+)?(забанен|замучен|кикнут|предупрежд[её]н)\\s+(?:([А-Яа-яЁёA-Za-z]+)\\s+)?([A-Za-z0-9_]{3,20})",
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:#\\d+\\s*)?(?:Игрок\\s+)?([A-Za-z0-9_]{3,20})\\s+(?:был\\s+)?(забанен|замучен|кикнут|предупрежд[её]н)\\s+(?:([А-Яа-яЁёA-Za-z]+)\\s+)?([A-Za-z0-9_]{3,20})",
             Pattern.CASE_INSENSITIVE
     );
 
-    // 2) "(Роль) Issuer забанил/замутил/кикнул/предупредил (игрока) Target ..."
+    // 2) "(Роль) Issuer забанил/замутил/кикнул/предупредил (игрока) Victim ..."
     private static final Pattern LIST_ACTIVE_PATTERN = Pattern.compile(
-            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:#\\d+\\s*)?(?:\\[[^\\]]+\\]\\s*)?(?:([А-Яа-яЁёA-Za-z]+)\\s+)?([A-Za-z0-9_]{3,20})\\s+(забанил|замутил|кикнул|предупредил)\\s+(?:игрока\\s+)?[A-Za-z0-9_]{3,20}",
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:#\\d+\\s*)?(?:\\[[^\\]]+\\]\\s*)?(?:([А-Яа-яЁёA-Za-z]+)\\s+)?([A-Za-z0-9_]{3,20})\\s+(забанил|замутил|кикнул|предупредил)\\s+(?:игрока\\s+)?([A-Za-z0-9_]{3,20})",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -450,7 +452,7 @@ public class AutoModerClient implements ClientModInitializer {
             if (pendingDonatorPunish != null && now >= pendingDonatorPunish.deadlineMs) {
                 PendingDonatorPunish p = pendingDonatorPunish;
                 pendingDonatorPunish = null;
-                issueDonatorPunishment(p.donatorNick, p.actionType, "время ожидания 2-й строки истекло", p.targetPort);
+                issueDonatorPunishment(p.donatorNick, p.victimNick, p.actionType, "время ожидания 2-й строки истекло", p.targetPort);
             }
 
             if (!config.enabled) return;
@@ -563,7 +565,7 @@ public class AutoModerClient implements ClientModInitializer {
                 pendingDonatorPunish = null;
                 String port = detectedPort != null ? detectedPort : p.targetPort;
                 String reason = cleanReasonText(reasonOnlyM.group(1));
-                evaluateDonatorReasonAndPunish(p.donatorNick, p.actionType, reason, port);
+                evaluateDonatorReasonAndPunish(p.donatorNick, p.victimNick, p.actionType, reason, port);
                 return;
             }
         }
@@ -571,9 +573,10 @@ public class AutoModerClient implements ClientModInitializer {
         // 2. Копирование наказания из чата ("забанен", "замучен", "кикнут", "предупрежден")
         Matcher headerM = PUNISH_HEADER_PATTERN.matcher(normalized);
         if (headerM.find()) {
-            DonatorActionType actionType = DonatorActionType.fromRussianVerb(headerM.group(1));
-            String issuerRole = headerM.group(2).toLowerCase(Locale.ROOT);
-            String issuerNick = headerM.group(3).trim();
+            String victimNick = headerM.group(1).trim();
+            DonatorActionType actionType = DonatorActionType.fromRussianVerb(headerM.group(2));
+            String issuerRole = headerM.group(3).toLowerCase(Locale.ROOT);
+            String issuerNick = headerM.group(4).trim();
 
             if (isStaffRole(issuerRole) || isHelper(issuerNick)) {
                 return;
@@ -583,17 +586,17 @@ public class AutoModerClient implements ClientModInitializer {
             if (inlineReasonM.find()) {
                 pendingDonatorPunish = null;
                 String reason = cleanReasonText(inlineReasonM.group(1));
-                evaluateDonatorReasonAndPunish(issuerNick, actionType, reason, detectedPort);
+                evaluateDonatorReasonAndPunish(issuerNick, victimNick, actionType, reason, detectedPort);
                 return;
             }
 
             if (!config.waitForReason) {
                 pendingDonatorPunish = null;
-                issueDonatorPunishment(issuerNick, actionType, "мгновенная выдача", detectedPort);
+                issueDonatorPunishment(issuerNick, victimNick, actionType, "мгновенная выдача", detectedPort);
             } else {
                 int waitSec = Math.max(1, Math.min(30, config.waitSeconds));
-                pendingDonatorPunish = new PendingDonatorPunish(issuerNick, actionType, now + waitSec * 1000L, detectedPort);
-                info("§7Зафиксировано действие (§e" + actionType.ruleCode + "§7) от §e" + issuerNick + "§7. Ожидание 2-й строки (§e" + waitSec + "с§7)...");
+                pendingDonatorPunish = new PendingDonatorPunish(issuerNick, victimNick, actionType, now + waitSec * 1000L, detectedPort);
+                info("§7Зафиксировано действие (§e" + actionType.ruleCode + "§7) от §e" + issuerNick + "§7 по §e" + victimNick + "§7. Ожидание 2-й строки (§e" + waitSec + "с§7)...");
             }
             return;
         }
@@ -636,13 +639,15 @@ public class AutoModerClient implements ClientModInitializer {
         DonatorActionType actionType = null;
         String issuerRole = "";
         String issuerNick = null;
+        String victimNick = null;
         int matchEnd = 0;
 
         Matcher passiveM = LIST_PASSIVE_PATTERN.matcher(normalized);
         if (passiveM.find()) {
-            actionType = DonatorActionType.fromRussianVerb(passiveM.group(1));
-            issuerRole = passiveM.group(2) != null ? passiveM.group(2).toLowerCase(Locale.ROOT) : "";
-            issuerNick = passiveM.group(3).trim();
+            victimNick = passiveM.group(1).trim();
+            actionType = DonatorActionType.fromRussianVerb(passiveM.group(2));
+            issuerRole = passiveM.group(3) != null ? passiveM.group(3).toLowerCase(Locale.ROOT) : "";
+            issuerNick = passiveM.group(4).trim();
             matchEnd = passiveM.end();
         } else {
             Matcher activeM = LIST_ACTIVE_PATTERN.matcher(normalized);
@@ -650,6 +655,7 @@ public class AutoModerClient implements ClientModInitializer {
                 issuerRole = activeM.group(1) != null ? activeM.group(1).toLowerCase(Locale.ROOT) : "";
                 issuerNick = activeM.group(2).trim();
                 actionType = DonatorActionType.fromRussianVerb(activeM.group(3));
+                victimNick = activeM.group(4).trim();
                 matchEnd = activeM.end();
             }
         }
@@ -667,7 +673,7 @@ public class AutoModerClient implements ClientModInitializer {
         Matcher reasonM = DONATOR_REASON_PATTERN.matcher(normalized);
         if (reasonM.find()) {
             String reason = cleanReasonText(reasonM.group(1));
-            evaluateDonatorReasonAndPunish(issuerNick, actionType, reason, targetPort);
+            evaluateDonatorReasonAndPunish(issuerNick, victimNick, actionType, reason, targetPort);
             return true;
         }
 
@@ -680,9 +686,9 @@ public class AutoModerClient implements ClientModInitializer {
                 && !tail.toLowerCase(Locale.ROOT).startsWith("время")
                 && !tail.toLowerCase(Locale.ROOT).startsWith("дата")
                 && !tail.toLowerCase(Locale.ROOT).startsWith("сервер")) {
-            evaluateDonatorReasonAndPunish(issuerNick, actionType, cleanReasonText(tail), targetPort);
+            evaluateDonatorReasonAndPunish(issuerNick, victimNick, actionType, cleanReasonText(tail), targetPort);
         } else {
-            issueDonatorPunishment(issuerNick, actionType, "из листа (без причины)", targetPort);
+            issueDonatorPunishment(issuerNick, victimNick, actionType, "из листа (без причины)", targetPort);
         }
         return true;
     }
@@ -710,13 +716,14 @@ public class AutoModerClient implements ClientModInitializer {
                 || roleLower.startsWith("куратор");
     }
 
-    private void evaluateDonatorReasonAndPunish(String donatorNick, DonatorActionType actionType, String reason, String targetPort) {
+    private void evaluateDonatorReasonAndPunish(String donatorNick, String victimNick, DonatorActionType actionType, String reason, String targetPort) {
         if (reason.isEmpty()) {
-            issueDonatorPunishment(donatorNick, actionType, "пустая причина", targetPort);
+            issueDonatorPunishment(donatorNick, victimNick, actionType, "пустая причина", targetPort);
             return;
         }
 
         if (checkAndPunishRuleViolation(donatorNick, reason, true, targetPort)) {
+            enqueueRevokePunishment(victimNick, actionType, targetPort);
             return;
         }
 
@@ -726,7 +733,7 @@ public class AutoModerClient implements ClientModInitializer {
             foundAnyRuleNumber = true;
             String ruleNum = ruleMatcher.group(1);
             if (actionType.forbiddenRules.contains(ruleNum)) {
-                issueDonatorPunishment(donatorNick, actionType, "запрещённый пункт " + ruleNum + " для этого типа наказания", targetPort);
+                issueDonatorPunishment(donatorNick, victimNick, actionType, "запрещённый пункт " + ruleNum + " для этого типа наказания", targetPort);
                 return;
             }
         }
@@ -741,14 +748,25 @@ public class AutoModerClient implements ClientModInitializer {
             return;
         }
 
-        issueDonatorPunishment(donatorNick, actionType, "некорректная причина «" + reason + "»", targetPort);
+        issueDonatorPunishment(donatorNick, victimNick, actionType, "некорректная причина «" + reason + "»", targetPort);
     }
 
-    private void issueDonatorPunishment(String donatorNick, DonatorActionType actionType, String details, String targetPort) {
+    private void issueDonatorPunishment(String donatorNick, String victimNick, DonatorActionType actionType, String details, String targetPort) {
         String portSuffix = (targetPort != null && !targetPort.isEmpty()) ? " server:" + targetPort : "";
         String banCmd = "ban " + donatorNick + " " + actionType.duration + " " + actionType.ruleCode + portSuffix;
         info(actionType.ruleCode + ": §e" + donatorNick + " §7(" + details + ") → §c/" + banCmd);
         enqueueCommand(banCmd);
+        enqueueRevokePunishment(victimNick, actionType, targetPort);
+    }
+
+    private void enqueueRevokePunishment(String victimNick, DonatorActionType actionType, String targetPort) {
+        if (actionType.revokeCmd == null || victimNick == null || victimNick.isEmpty()) {
+            return;
+        }
+        String portSuffix = (targetPort != null && !targetPort.isEmpty()) ? " server:" + targetPort : "";
+        String revokeFullCmd = actionType.revokeCmd + " " + victimNick + portSuffix;
+        info("Снятие наказания: §e" + victimNick + " §7→ §a/" + revokeFullCmd);
+        enqueueCommand(revokeFullCmd);
     }
 
     private void processChatViolation(String nick, String msg) {
@@ -915,5 +933,5 @@ public class AutoModerClient implements ClientModInitializer {
 
     private record PendingRealname(String fakeNick, String messageText, long createdMs) {}
 
-    private record PendingDonatorPunish(String donatorNick, DonatorActionType actionType, long deadlineMs, String targetPort) {}
+    private record PendingDonatorPunish(String donatorNick, String victimNick, DonatorActionType actionType, long deadlineMs, String targetPort) {}
 }
