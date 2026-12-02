@@ -1,5 +1,6 @@
 package com.automoder;
 
+import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.option.KeybindsScreen;
@@ -57,6 +58,7 @@ public class AutoModerScreen extends Screen {
             new RuleEntry("5.12–5.15", "Некорректные наказания в списках", "Снятие + Бан 30м–4ч"),
             new RuleEntry("6.1", "Оскорбления / угрозы в чате", "Подстановка /mute 1h"),
             new RuleEntry("6.2", "Оскорбление администрации / хелперов", "Бан 5ч"),
+            new RuleEntry("6.3", "Оскорбление родных (чат / списки)", "Бан 2д"),
             new RuleEntry("7.3", "Попрошайничество в чате", "Мут 30м"),
             new RuleEntry("7.4", "Реклама ТГ / Дискорда / сайтов", "Бан 2д"),
             new RuleEntry("7.5", "Реклама сторонних MC-серверов", "Бан навсегда"),
@@ -134,10 +136,8 @@ public class AutoModerScreen extends Screen {
         int cx = winX + sidebarW + 16;
         int cw = winW - sidebarW - 32;
 
-        // Кнопка закрытия
         addFlatButton(winX + winW - 28, winY + 10, 18, 18, "✕", true, btn -> this.close());
 
-        // Вкладки сайдбара
         Tab[] tabs = Tab.values();
         for (int i = 0; i < tabs.length; i++) {
             Tab tab = tabs[i];
@@ -157,13 +157,22 @@ public class AutoModerScreen extends Screen {
     }
 
     private void initOverview(int cx, int cw) {
-        boolean on = AutoModerClient.config.enabled;
+        boolean auth = DatabaseManager.isAuthorized();
+        boolean on = auth && AutoModerClient.config.enabled;
+
+        String statusLabel = !auth ? "ЗАБЛОКИРОВАН" : (on ? "● ВКЛЮЧЕН" : "○ НА ПАУЗЕ");
+        int statusBg = on ? COL_SUCCESS_SOFT : COL_DANGER_SOFT;
+        int statusCol = on ? COL_SUCCESS : COL_DANGER;
+
         addFlatButton(
-                cx + cw - 92, winY + 54, 82, 22,
-                on ? "● ВКЛЮЧЕН" : "○ НА ПАУЗЕ",
-                on ? COL_SUCCESS_SOFT : COL_DANGER_SOFT,
-                on ? COL_SUCCESS : COL_DANGER,
+                cx + cw - 102, winY + 54, 92, 22,
+                statusLabel, statusBg, statusCol,
                 btn -> {
+                    if (!DatabaseManager.isAuthorized()) {
+                        currentTab = Tab.SETTINGS;
+                        rebuildWidgets();
+                        return;
+                    }
                     AutoModerClient.config.enabled = !AutoModerClient.config.enabled;
                     AutoModerClient.saveConfig();
                     rebuildWidgets();
@@ -176,26 +185,28 @@ public class AutoModerScreen extends Screen {
             currentTab = Tab.RULES;
             rebuildWidgets();
         });
-        addFlatButton(cx + halfW + 10, bottomY, halfW, 24, "Настройки", false, btn -> {
+        addFlatButton(cx + halfW + 10, bottomY, halfW, 24, "Регистрация / Настройки", false, btn -> {
             currentTab = Tab.SETTINGS;
             rebuildWidgets();
         });
     }
 
     private void initSettings(int cx, int cw) {
-        nickField = new TextFieldWidget(this.textRenderer, cx + 10, winY + 64, cw - 102, 20, Text.literal("Ник"));
-        nickField.setPlaceholder(Text.literal("Введите ваш ник..."));
+        nickField = new TextFieldWidget(this.textRenderer, cx + 10, winY + 64, cw - 118, 20, Text.literal("Ник"));
+        nickField.setPlaceholder(Text.literal("Введите ник хелпера..."));
         nickField.setText(nickDraft);
         nickField.setChangedListener(s -> nickDraft = s);
         this.addDrawableChild(nickField);
 
         addFlatButton(
-                cx + cw - 86, winY + 64, 76, 20,
-                "Сохранить",
+                cx + cw - 102, winY + 64, 92, 20,
+                "Привязать к ПК",
                 COL_ACCENT_SOFT, COL_ACCENT,
                 btn -> {
-                    AutoModerClient.config.myNick = nickDraft.trim();
-                    AutoModerClient.saveConfig();
+                    if (nickDraft.isBlank()) return;
+                    DatabaseManager.registerNickAsync(nickDraft).thenAccept(st -> {
+                        MinecraftClient.getInstance().execute(this::rebuildWidgets);
+                    });
                     rebuildWidgets();
                 }
         );
@@ -279,29 +290,24 @@ public class AutoModerScreen extends Screen {
     public void render(DrawContext context, int mouseX, int mouseY, float delta) {
         this.renderBackground(context, mouseX, mouseY, delta);
 
-        // Главное окно
         context.fill(winX, winY, winX + winW, winY + winH, COL_WINDOW_BG);
         drawBorder(context, winX, winY, winW, winH, COL_BORDER);
 
-        // Левый сайдбар
         context.fill(winX + 1, winY + 1, winX + sidebarW, winY + winH - 1, COL_SIDEBAR_BG);
         context.fill(winX + sidebarW, winY + 1, winX + sidebarW + 1, winY + winH - 1, COL_BORDER);
 
-        // Заголовок мода
         drawShieldIcon(context, winX + 14, winY + 15, COL_ACCENT);
         context.drawText(this.textRenderer, "AutoModer", winX + 32, winY + 14, COL_TEXT_PRIMARY, false);
         context.drawText(this.textRenderer, "панель контроля", winX + 32, winY + 25, COL_TEXT_MUTED, false);
         context.fill(winX + 10, winY + 42, winX + sidebarW - 10, winY + 43, COL_BORDER);
 
-        // Нижняя карточка профиля в сайдбаре
         context.fill(winX + 10, winY + winH - 38, winX + sidebarW - 10, winY + winH - 37, COL_BORDER);
-        drawUserIcon(context, winX + 14, winY + winH - 27, COL_TEXT_MUTED);
-        String nickText = AutoModerClient.config.myNick.isEmpty() ? "Ник не задан" : AutoModerClient.config.myNick;
-        int nickCol = AutoModerClient.config.myNick.isEmpty() ? COL_WARNING : COL_TEXT_PRIMARY;
+        drawUserIcon(context, winX + 14, winY + winH - 27, DatabaseManager.isAuthorized() ? COL_SUCCESS : COL_DANGER);
+        String nickText = AutoModerClient.config.myNick.isEmpty() ? "Не привязан" : AutoModerClient.config.myNick;
+        int nickCol = DatabaseManager.isAuthorized() ? COL_TEXT_PRIMARY : COL_DANGER;
         context.drawText(this.textRenderer, trimText(nickText, 14), winX + 30, winY + winH - 29, nickCol, false);
-        context.drawText(this.textRenderer, "v1.1.0", winX + 30, winY + winH - 18, COL_TEXT_MUTED, false);
+        context.drawText(this.textRenderer, DatabaseManager.isAuthorized() ? "Доступ: ОК" : "Заблокирован", winX + 30, winY + winH - 18, COL_TEXT_MUTED, false);
 
-        // Заголовок активной вкладки
         int cx = winX + sidebarW + 16;
         int cw = winW - sidebarW - 32;
         context.drawText(this.textRenderer, currentTab.title, cx, winY + 15, COL_TEXT_PRIMARY, false);
@@ -313,10 +319,7 @@ public class AutoModerScreen extends Screen {
             case RULES -> renderRules(context, cx, cw);
         }
 
-        // Отрисовка всех кастомных кнопок
         renderCustomButtons(context, mouseX, mouseY);
-
-        // Отрисовка текстовых полей (TextFieldWidget)
         super.render(context, mouseX, mouseY, delta);
     }
 
@@ -356,8 +359,9 @@ public class AutoModerScreen extends Screen {
 
     private void renderOverview(DrawContext context, int cx, int cw) {
         drawCard(context, cx, winY + 44, cw, 42);
-        context.drawText(this.textRenderer, "AutoModer", cx + 12, winY + 52, COL_TEXT_PRIMARY, false);
-        context.drawText(this.textRenderer, "Авто-обработка нарушений из буфера обмена", cx + 12, winY + 65, COL_TEXT_MUTED, false);
+        context.drawText(this.textRenderer, "Статус базы данных", cx + 12, winY + 52, COL_TEXT_PRIMARY, false);
+        int stateColor = DatabaseManager.isAuthorized() ? COL_SUCCESS : COL_DANGER;
+        context.drawText(this.textRenderer, DatabaseManager.getState().label, cx + 12, winY + 65, stateColor, false);
 
         int gap = 8;
         int cardW = (cw - gap * 2) / 3;
@@ -386,7 +390,7 @@ public class AutoModerScreen extends Screen {
         context.drawText(this.textRenderer, "Активные модули", cx + 12, featY + 10, COL_TEXT_PRIMARY, false);
 
         String[] items = {
-                "Авто-наказания по чату (5.1, 5.12, 6.1, 6.2, 7.3–7.7, 9.8)",
+                "Авто-наказания по чату (5.1, 6.1, 6.2, 6.3, 7.3–7.7, 9.8)",
                 "Проверка /banlist, /mutelist, /kicklist, /warnlist",
                 "Фильтр серверов 5.9, донатов 5.10 (/doninfo) и /alts 5.3",
                 "Команда /ww — телепорт и вызов на проверку (2 сек)"
@@ -400,7 +404,9 @@ public class AutoModerScreen extends Screen {
 
     private void renderSettings(DrawContext context, int cx, int cw) {
         drawCard(context, cx, winY + 42, cw, 50);
-        context.drawText(this.textRenderer, "Ник модератора (для сверки истории /hist по 9.8)", cx + 10, winY + 50, COL_TEXT_PRIMARY, false);
+        String regTitle = "Ник хелпера (" + DatabaseManager.getState().label + ")";
+        int titleCol = DatabaseManager.isAuthorized() ? COL_SUCCESS : COL_WARNING;
+        context.drawText(this.textRenderer, regTitle, cx + 10, winY + 50, titleCol, false);
 
         drawCard(context, cx, winY + 96, cw, 32);
         context.drawText(this.textRenderer, "Мониторинг буфера обмена", cx + 10, winY + 108, COL_TEXT_PRIMARY, false);
