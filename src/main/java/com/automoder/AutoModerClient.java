@@ -572,14 +572,7 @@ public class AutoModerClient implements ClientModInitializer {
 
         if (FAMILY_INSULT.matcher(reason).find()) {
             unpunish(target, action, server);
-            String punCmd = switch (action) {
-                case "забанен" -> "ban " + issuer + " 4h 5.12" + serverArg;
-                case "замучен" -> "ban " + issuer + " 2h 5.13" + serverArg;
-                case "кикнут" -> "ban " + issuer + " 1h 5.14" + serverArg;
-                case "предупрежден" -> "ban " + issuer + " 30m 5.15" + serverArg;
-                default -> "ban " + issuer + " 4h 5.12" + serverArg;
-            };
-            enqueueCommand(punCmd);
+            enqueueCommand("ban " + issuer + " 2d 6.3" + serverArg);
             return true;
         }
 
@@ -617,7 +610,7 @@ public class AutoModerClient implements ClientModInitializer {
         }
 
         if (FAMILY_INSULT.matcher(msg).find()) {
-            enqueueCommand("ban " + nick + " 4h 5.12 server:surv");
+            enqueueCommand("ban " + nick + " 2d 6.3 server:surv");
             return;
         }
 
