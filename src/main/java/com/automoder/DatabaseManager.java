@@ -13,17 +13,16 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 public class DatabaseManager {
 
-    // ВСТАВЬ СЮДА СВОЮ ССЫЛКУ ИЗ FIREBASE (без слэша в конце)
     private static final String DB_URL = "https://auto-punish-default-rtdb.europe-west1.firebasedatabase.app";
-
-    // Твой секретный ключ для управления базой прямо из чата Minecraft
     private static final String ADMIN_KEY = "fish_N_ships01";
 
     private static final HttpClient HTTP = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(6))
+            .version(HttpClient.Version.HTTP_1_1)
+            .connectTimeout(Duration.ofSeconds(12))
             .build();
 
     public enum AuthState {
@@ -39,6 +38,7 @@ public class DatabaseManager {
     }
 
     private static volatile AuthState state = AuthState.NOT_REGISTERED;
+    private static volatile String lastErrorDetail = "";
     private static final String HWID = computeHwid();
 
     public static boolean isAuthorized() {
@@ -49,13 +49,17 @@ public class DatabaseManager {
         return state;
     }
 
+    public static String getDetailedStatus() {
+        if (state == AuthState.DB_ERROR && !lastErrorDetail.isEmpty()) {
+            return state.label + " (" + lastErrorDetail + ")";
+        }
+        return state.label;
+    }
+
     public static String getHwid() {
         return HWID;
     }
 
-    /**
-     * Проверка сохраненного в конфиге ника при запуске игры
-     */
     public static void verifySavedNickAsync() {
         String nick = AutoModerClient.config.myNick;
         if (nick == null || nick.isBlank()) {
@@ -63,6 +67,7 @@ public class DatabaseManager {
             return;
         }
         state = AuthState.CHECKING;
+        lastErrorDetail = "";
         String lower = nick.trim().toLowerCase();
 
         fetchRootAsync().thenAccept(root -> {
@@ -85,13 +90,11 @@ public class DatabaseManager {
         });
     }
 
-    /**
-     * Попытка зарегистрировать ник за текущим ПК (1 раз)
-     */
     public static CompletableFuture<AuthState> registerNickAsync(String rawNick) {
         String cleanNick = rawNick.trim();
         String lower = cleanNick.toLowerCase();
         state = AuthState.CHECKING;
+        lastErrorDetail = "";
 
         return fetchRootAsync().thenCompose(root -> {
             if (root == null) {
@@ -110,7 +113,6 @@ public class DatabaseManager {
                 return CompletableFuture.completedFuture(state);
             }
 
-            // Если ник свободен или уже привязан к этому же ПК — записываем HWID
             return putJsonAsync("/occupied/" + lower + ".json", "\"" + HWID + "\"")
                     .thenApply(ok -> {
                         if (ok) {
@@ -124,8 +126,6 @@ public class DatabaseManager {
                     });
         });
     }
-
-    // --- Админ-управление базой из игры ---
 
     public static boolean checkAdminKey(String key) {
         return ADMIN_KEY.equals(key);
@@ -150,24 +150,29 @@ public class DatabaseManager {
         }
     }
 
-    // --- HTTP и парсинг JSON ---
-
     private static CompletableFuture<JsonObject> fetchRootAsync() {
         try {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(DB_URL + "/.json"))
-                    .timeout(Duration.ofSeconds(6))
+                    .timeout(Duration.ofSeconds(12))
                     .GET()
                     .build();
 
             return HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString())
                     .thenApply(resp -> {
-                        if (resp.statusCode() != 200) return null;
+                        if (resp.statusCode() != 200) {
+                            lastErrorDetail = "HTTP " + resp.statusCode();
+                            return null;
+                        }
                         JsonElement el = JsonParser.parseString(resp.body());
                         return el.isJsonObject() ? el.getAsJsonObject() : new JsonObject();
                     })
-                    .exceptionally(ex -> null);
+                    .exceptionally(ex -> {
+                        lastErrorDetail = formatException(ex);
+                        return null;
+                    });
         } catch (Exception e) {
+            lastErrorDetail = formatException(e);
             return CompletableFuture.completedFuture(null);
         }
     }
@@ -177,14 +182,24 @@ public class DatabaseManager {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(DB_URL + path))
                     .header("Content-Type", "application/json")
-                    .timeout(Duration.ofSeconds(6))
+                    .timeout(Duration.ofSeconds(12))
                     .PUT(HttpRequest.BodyPublishers.ofString(jsonBody))
                     .build();
 
             return HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString())
-                    .thenApply(resp -> resp.statusCode() == 200)
-                    .exceptionally(ex -> false);
+                    .thenApply(resp -> {
+                        if (resp.statusCode() != 200) {
+                            lastErrorDetail = "PUT HTTP " + resp.statusCode();
+                            return false;
+                        }
+                        return true;
+                    })
+                    .exceptionally(ex -> {
+                        lastErrorDetail = formatException(ex);
+                        return false;
+                    });
         } catch (Exception e) {
+            lastErrorDetail = formatException(e);
             return CompletableFuture.completedFuture(false);
         }
     }
@@ -193,16 +208,33 @@ public class DatabaseManager {
         try {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(DB_URL + path))
-                    .timeout(Duration.ofSeconds(6))
+                    .timeout(Duration.ofSeconds(12))
                     .DELETE()
                     .build();
 
             return HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString())
-                    .thenApply(resp -> resp.statusCode() == 200)
-                    .exceptionally(ex -> false);
+                    .thenApply(resp -> {
+                        if (resp.statusCode() != 200) {
+                            lastErrorDetail = "DELETE HTTP " + resp.statusCode();
+                            return false;
+                        }
+                        return true;
+                    })
+                    .exceptionally(ex -> {
+                        lastErrorDetail = formatException(ex);
+                        return false;
+                    });
         } catch (Exception e) {
+            lastErrorDetail = formatException(e);
             return CompletableFuture.completedFuture(false);
         }
+    }
+
+    private static String formatException(Throwable ex) {
+        Throwable cause = (ex instanceof CompletionException && ex.getCause() != null) ? ex.getCause() : ex;
+        String name = cause.getClass().getSimpleName();
+        String msg = cause.getMessage();
+        return (msg != null && !msg.isBlank()) ? name + ": " + msg : name;
     }
 
     private static boolean isHelperInJson(JsonObject root, String lowerNick) {
