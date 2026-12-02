@@ -486,7 +486,7 @@ public class AutoModerClient implements ClientModInitializer {
                 for (int i = 1; i < lines.length; i++) {
                     Matcher l2 = LIVE_LINE2_PATTERN.matcher(lines[i].trim());
                     if (l2.find()) {
-                        evaluatePunishmentReason(target, action, issuer, l2.group(1).trim(), "surv");
+                        handlePunishmentListEntry(target, action, issuer, l2.group(1).trim(), "surv");
                         return;
                     }
                 }
@@ -505,7 +505,7 @@ public class AutoModerClient implements ClientModInitializer {
             if (System.currentTimeMillis() - pendingBroadcast.createdMs <= config.waitSeconds * 1000L) {
                 PendingBroadcast pb = pendingBroadcast;
                 pendingBroadcast = null;
-                evaluatePunishmentReason(pb.target, pb.action, pb.issuer, line2Matcher.group(1).trim(), "surv");
+                handlePunishmentListEntry(pb.target, pb.action, pb.issuer, line2Matcher.group(1).trim(), "surv");
             }
             return;
         }
