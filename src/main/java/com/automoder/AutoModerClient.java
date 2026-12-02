@@ -450,7 +450,9 @@ public class AutoModerClient implements ClientModInitializer {
             if (!config.enabled) return;
 
             String clip = client.keyboard.getClipboard();
-            if (clip == null) clip = "";
+            if (clip == null || clip.isBlank()) {
+                return;
+            }
 
             if (!clipboardInitialized) {
                 lastClipboard = clip;
@@ -523,13 +525,17 @@ public class AutoModerClient implements ClientModInitializer {
             if (isHelper(targetNick)) {
                 return;
             }
+            // Срабатывает только если /alts действительно появлялся в чате в этой сессии (не старше 5 минут)
+            if (!targetNick.equalsIgnoreCase(lastScannedAltsTarget) || now - lastScannedAltsMs > 300_000L) {
+                return;
+            }
             if (isRecentlyBanned53(targetNick)) {
-                info("§e" + targetNick + " §7уже был недавно забанен по §c5.3§7.");
+                info("§e" + targetNick + " §7уже есть в списке забаненных по §c5.3§7.");
                 return;
             }
 
             markBanned53(targetNick);
-            String bannedInfo = (targetNick.equalsIgnoreCase(lastScannedAltsTarget) && lastScannedBannedCount > 0)
+            String bannedInfo = lastScannedBannedCount > 0
                     ? " (забаненных твинков: §c" + lastScannedBannedCount + "§7)"
                     : "";
             info("5.3 (/alts): §e" + targetNick + "§7" + bannedInfo + " → §c/ban " + targetNick + " 5.3");
@@ -801,13 +807,23 @@ public class AutoModerClient implements ClientModInitializer {
 
     private static boolean isRecentlyBanned53(String nick) {
         String lower = nick.toLowerCase(Locale.ROOT);
-        Long ts = recentlyBanned53.get(lower);
-        if (ts == null) return false;
-        if (System.currentTimeMillis() - ts > 600_000L) {
-            recentlyBanned53.remove(lower);
-            return false;
+        if (config.banned53Nicks != null && config.banned53Nicks.contains(lower)) {
+            return true;
         }
-        return true;
+        Long ts = recentlyBanned53.get(lower);
+        return ts != null && System.currentTimeMillis() - ts <= 86_400_000L;
+    }
+
+    private static void markBanned53(String nick) {
+        String lower = nick.toLowerCase(Locale.ROOT);
+        recentlyBanned53.put(lower, System.currentTimeMillis());
+        if (config.banned53Nicks == null) {
+            config.banned53Nicks = new ArrayList<>();
+        }
+        if (!config.banned53Nicks.contains(lower)) {
+            config.banned53Nicks.add(lower);
+            saveConfig();
+        }
     }
 
     private static void markBanned53(String nick) {
@@ -848,6 +864,7 @@ public class AutoModerClient implements ClientModInitializer {
                 if (config == null) config = new ModConfig();
                 if (config.myNick == null) config.myNick = "";
                 if (config.discordNick == null || config.discordNick.isBlank()) config.discordNick = "yostaaa";
+                if (config.banned53Nicks == null) config.banned53Nicks = new ArrayList<>();
                 if (config.waitSeconds < 1 || config.waitSeconds > 15) {
                     config.waitSeconds = 3;
                 }
@@ -873,6 +890,7 @@ public class AutoModerClient implements ClientModInitializer {
         String discordNick = "yostaaa";
         boolean waitForReason = true;
         int waitSeconds = 3;
+        List<String> banned53Nicks = new ArrayList<>();
     }
 
     private record QueuedAction(boolean isCommand, String payload, long delayAfterMs) {}
