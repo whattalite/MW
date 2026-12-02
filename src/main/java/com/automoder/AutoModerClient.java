@@ -826,10 +826,6 @@ public class AutoModerClient implements ClientModInitializer {
         }
     }
 
-    private static void markBanned53(String nick) {
-        recentlyBanned53.put(nick.toLowerCase(Locale.ROOT), System.currentTimeMillis());
-    }
-
     private static boolean isHelper(String nick) {
         return HELPERS_LIST.contains(nick.toLowerCase(Locale.ROOT));
     }
