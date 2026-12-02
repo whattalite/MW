@@ -357,11 +357,11 @@ public class AutoModerScreen extends Screen {
         }
     }
 
-    private void renderOverview(DrawContext context, int cx, int cw) {
+    private void renderOverview(GuiGraphicsExtractor context, int cx, int cw) {
         drawCard(context, cx, winY + 44, cw, 42);
-        context.drawText(this.textRenderer, "Статус базы данных", cx + 12, winY + 52, COL_TEXT_PRIMARY, false);
+        context.text(this.font, "Статус базы данных", cx + 12, winY + 52, COL_TEXT_PRIMARY, false);
         int stateColor = DatabaseManager.isAuthorized() ? COL_SUCCESS : COL_DANGER;
-        context.drawText(this.textRenderer, DatabaseManager.getState().label, cx + 12, winY + 65, stateColor, false);
+        context.text(this.font, DatabaseManager.getState().label, cx + 12, winY + 65, stateColor, false);
 
         int gap = 8;
         int cardW = (cw - gap * 2) / 3;
@@ -369,36 +369,42 @@ public class AutoModerScreen extends Screen {
 
         drawCard(context, cx, statsY, cardW, 44);
         drawRulesIcon(context, cx + 10, statsY + 9, COL_ACCENT);
-        context.drawText(this.textRenderer, String.valueOf(AUTO_RULES.size()), cx + 25, statsY + 9, COL_TEXT_PRIMARY, false);
-        context.drawText(this.textRenderer, "Правил", cx + 10, statsY + 26, COL_TEXT_MUTED, false);
+        context.text(this.font, "5.12 - 5.15", cx + 25, statsY + 9, COL_TEXT_PRIMARY, false);
+        context.text(this.font, "Читы / Донатеры", cx + 10, statsY + 26, COL_TEXT_MUTED, false);
 
+        // --- ПЕРВЫЙ ФРАГМЕНТ ИЗ №2 (средняя карточка) ---
         int c2x = cx + cardW + gap;
         drawCard(context, c2x, statsY, cardW, 44);
         drawChatIcon(context, c2x + 10, statsY + 9, COL_SUCCESS);
-        context.drawText(this.textRenderer, "Буфер", c2x + 25, statsY + 9, COL_TEXT_PRIMARY, false);
-        context.drawText(this.textRenderer, "Режим", c2x + 10, statsY + 26, COL_TEXT_MUTED, false);
+        context.text(this.font, "6.1–7.7", c2x + 25, statsY + 9, COL_TEXT_PRIMARY, false);
+        context.text(this.font, "Чат (+realname)", c2x + 10, statsY + 26, COL_TEXT_MUTED, false);
 
         int c3x = cx + (cardW + gap) * 2;
         drawCard(context, c3x, statsY, cardW, 44);
         drawKeyIcon(context, c3x + 10, statsY + 9, COL_WARNING);
         String keysLabel = trimText(AutoModerClient.getMenuKeyName() + " / " + AutoModerClient.getToggleKeyName(), 12);
-        context.drawText(this.textRenderer, keysLabel, c3x + 25, statsY + 9, COL_TEXT_PRIMARY, false);
-        context.drawText(this.textRenderer, "Меню / Пауза", c3x + 10, statsY + 26, COL_TEXT_MUTED, false);
+        context.text(this.font, keysLabel, c3x + 25, statsY + 9, COL_TEXT_PRIMARY, false);
+        context.text(this.font, "Меню / Пауза", c3x + 10, statsY + 26, COL_TEXT_MUTED, false);
 
         int featY = winY + 146;
         drawCard(context, cx, featY, cw, 110);
-        context.drawText(this.textRenderer, "Активные модули", cx + 12, featY + 10, COL_TEXT_PRIMARY, false);
+        context.text(this.font, "Активные модули (Survival 26.3)", cx + 12, featY + 10, COL_TEXT_PRIMARY, false);
 
+        String waitInfo = AutoModerClient.config.waitSecondLine
+                ? "ВКЛ (" + AutoModerClient.config.waitSecondLineSeconds + " сек)"
+                : "ВЫКЛ (сразу бан)";
+
+        // --- ВТОРОЙ ФРАГМЕНТ ИЗ №2 (список пунктов внизу главной вкладки) ---
         String[] items = {
-                "Авто-наказания по чату (5.1, 6.1, 6.2, 6.3, 7.3–7.7, 9.8)",
-                "Проверка /banlist, /mutelist, /kicklist, /warnlist",
-                "Фильтр серверов 5.9, донатов 5.10 (/doninfo) и /alts 5.3",
-                "Команда /ww — телепорт и вызов на проверку (2 сек)"
+                "5.12–5.15: Бан 4ч / Мут 2ч / Кик 1ч / Варн 30м • 2-я строка: " + waitInfo,
+                "Чат и причины: 6.1 (оск/угрозы), 6.3 (родные), 7.4, 7.5, 7.7",
+                "/ww: ccheck call -> tp -> ccheck hold -> seen (авто-лив 5.1)",
+                "Быстрые панели банов по 5.1 и Многократному нарушению"
         };
         for (int i = 0; i < items.length; i++) {
             int iy = featY + 28 + i * 19;
             drawCheckIcon(context, cx + 12, iy, COL_SUCCESS);
-            context.drawText(this.textRenderer, items[i], cx + 25, iy, COL_TEXT_MUTED, false);
+            context.text(this.font, items[i], cx + 25, iy, COL_TEXT_MUTED, false);
         }
     }
 
