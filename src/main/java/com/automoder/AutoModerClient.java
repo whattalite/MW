@@ -12,6 +12,7 @@ import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.option.KeyBinding;
+import net.minecraft.text.Style;
 import net.minecraft.text.Text;
 import net.minecraft.util.Identifier;
 import org.lwjgl.glfw.GLFW;
@@ -39,8 +40,13 @@ public class AutoModerClient implements ClientModInitializer {
     private static long lastCommandSentMs = 0;
 
     private static PendingRealname pendingRealname = null;
-    private static PendingWwSeen pendingWwSeen = null;
     private static PendingDonatorPunish pendingDonatorPunish = null;
+
+    // Кэш для 5.3 (/alts)
+    private static String lastScannedAltsTarget = "";
+    private static int lastScannedBannedCount = 0;
+    private static long lastScannedAltsMs = 0;
+    private static final Map<String, Long> recentlyBanned53 = new HashMap<>();
 
     static final Set<String> HELPERS_LIST = Set.of(
             "nezex", "rooli303", "menendess1", "astr0hunter", "vict0r",
@@ -103,6 +109,12 @@ public class AutoModerClient implements ClientModInitializer {
             return WARN;
         }
     }
+
+    // 5.3: вывод /alts ("Сканируем игрока FOuwerseya, 1 адресов")
+    private static final Pattern ALTS_SCAN_PATTERN = Pattern.compile(
+            "Сканируем\\s+игрока\\s+([A-Za-z0-9_]{3,20})",
+            Pattern.CASE_INSENSITIVE
+    );
 
     // 1-я строка: наказание (если выдал не модератор/хелпер/админ — действует дальше)
     private static final Pattern PUNISH_HEADER_PATTERN = Pattern.compile(
@@ -233,37 +245,6 @@ public class AutoModerClient implements ClientModInitializer {
 
     private void registerCommands() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
-            dispatcher.register(ClientCommandManager.literal("ww")
-                    .executes(ctx -> {
-                        if (!DatabaseManager.isAuthorized()) {
-                            info("§cДоступ запрещён: §e" + DatabaseManager.getState().label + "§7. Зарегистрируйтесь через §e/automoder reg <ник>");
-                            return 0;
-                        }
-
-                        MinecraftClient client = MinecraftClient.getInstance();
-                        if (client.player == null || client.getNetworkHandler() == null) return 0;
-
-                        String rawClip = client.keyboard.getClipboard();
-                        if (rawClip == null) rawClip = "";
-                        String cleanClip = stripColors(rawClip).trim();
-
-                        String targetNick = extractNickFromClipboard(cleanClip);
-                        if (targetNick == null) {
-                            info("§cВ буфере обмена не найден ник игрока для /ww.");
-                            return 0;
-                        }
-
-                        enqueueCommand("ccheck call " + targetNick);
-                        enqueueCommand("tp " + targetNick);
-                        enqueueCommand("ccheck hold " + targetNick);
-                        enqueueCommand("seen " + targetNick);
-
-                        pendingWwSeen = new PendingWwSeen(targetNick);
-                        info("Вызов на проверку §e" + targetNick + "§7 запущен...");
-                        return 1;
-                    })
-            );
-
             dispatcher.register(ClientCommandManager.literal("automoder")
                     .executes(ctx -> {
                         MinecraftClient client = MinecraftClient.getInstance();
@@ -390,18 +371,6 @@ public class AutoModerClient implements ClientModInitializer {
                 if (cmd != null && client.getNetworkHandler() != null) {
                     client.getNetworkHandler().sendChatCommand(cmd);
                     lastCommandSentMs = now;
-                    if (pendingWwSeen != null && cmd.equalsIgnoreCase("seen " + pendingWwSeen.target)) {
-                        pendingWwSeen.seenSentMs = now;
-                    }
-                }
-            }
-
-            if (pendingWwSeen != null && pendingWwSeen.seenSentMs > 0) {
-                if (now - pendingWwSeen.seenSentMs >= 2500) {
-                    String leaver = pendingWwSeen.target;
-                    pendingWwSeen = null;
-                    info("Игрок §e" + leaver + "§7 не найден в /seen — бан за лив с проверки.");
-                    enqueueCommand("ban " + leaver + " 5.1[Лив с проверки]");
                 }
             }
 
@@ -442,22 +411,6 @@ public class AutoModerClient implements ClientModInitializer {
 
             long now = System.currentTimeMillis();
 
-            if (pendingWwSeen != null && pendingWwSeen.seenSentMs > 0) {
-                String lower = raw.toLowerCase();
-                if (lower.contains(pendingWwSeen.target.toLowerCase())) {
-                    if (lower.contains("онлайн") || lower.contains("в сети")) {
-                        info("Игрок §e" + pendingWwSeen.target + "§a в сети — проверка продолжается.");
-                        pendingWwSeen = null;
-                        return;
-                    } else if (lower.contains("оффлайн") || lower.contains("не найден")) {
-                        String leaver = pendingWwSeen.target;
-                        pendingWwSeen = null;
-                        enqueueCommand("ban " + leaver + " 5.1[Лив с проверки]");
-                        return;
-                    }
-                }
-            }
-
             if (pendingRealname != null) {
                 if (now - pendingRealname.createdMs > 5000) {
                     pendingRealname = null;
@@ -475,11 +428,48 @@ public class AutoModerClient implements ClientModInitializer {
                     }
                 }
             }
+
+            // Запоминаем проверяемый ник из /alts и считаем красные (забаненные) ники
+            Matcher altsChatM = ALTS_SCAN_PATTERN.matcher(raw);
+            if (altsChatM.find()) {
+                lastScannedAltsTarget = altsChatM.group(1);
+                lastScannedBannedCount = 0;
+                lastScannedAltsMs = now;
+                return;
+            }
+
+            if (!lastScannedAltsTarget.isEmpty() && now - lastScannedAltsMs <= 2000) {
+                int redCount = countRedNicksInMessage(message);
+                if (redCount > 0) {
+                    lastScannedBannedCount += redCount;
+                }
+            }
         });
     }
 
     private void handleClipboardText(String text) {
         long now = System.currentTimeMillis();
+
+        // 0. Сканирование /alts ("Сканируем игрока <Ник>...") -> 5.3
+        Matcher altsMatcher = ALTS_SCAN_PATTERN.matcher(text);
+        if (altsMatcher.find()) {
+            String targetNick = altsMatcher.group(1);
+            if (isHelper(targetNick)) {
+                return;
+            }
+            if (isRecentlyBanned53(targetNick)) {
+                info("§e" + targetNick + " §7уже был недавно забанен по §c5.3§7.");
+                return;
+            }
+
+            markBanned53(targetNick);
+            String bannedInfo = (targetNick.equalsIgnoreCase(lastScannedAltsTarget) && lastScannedBannedCount > 0)
+                    ? " (забаненных твинков: §c" + lastScannedBannedCount + "§7)"
+                    : "";
+            info("5.3 (/alts): §e" + targetNick + "§7" + bannedInfo + " → §c/ban " + targetNick + " 5.3");
+            enqueueCommand("ban " + targetNick + " 5.3");
+            return;
+        }
 
         String normalized = text.replaceAll("\\r?\\n+", " ")
                                 .replaceAll("\\s{2,}", " ")
@@ -640,20 +630,46 @@ public class AutoModerClient implements ClientModInitializer {
         return false;
     }
 
-    private static String extractNickFromClipboard(String cleanClip) {
-        Matcher chatM = CHAT_MSG_PATTERN.matcher(cleanClip.split("\\r?\\n")[0].trim());
-        if (chatM.find()) {
-            return chatM.group(1).replace("~", "");
-        }
-        Matcher nickM = NICK_EXTRACT_PATTERN.matcher(cleanClip);
-        if (nickM.find()) {
-            return nickM.group(1);
-        }
-        return null;
+    private static int countRedNicksInMessage(Text message) {
+        final int[] count = {0};
+        message.visit((style, part) -> {
+            if (style.getColor() != null) {
+                int rgb = style.getColor().getRgb();
+                int r = (rgb >> 16) & 0xFF;
+                int g = (rgb >> 8) & 0xFF;
+                int b = rgb & 0xFF;
+                if (r >= 170 && g <= 95 && b <= 95) {
+                    Matcher m = NICK_EXTRACT_PATTERN.matcher(part);
+                    while (m.find()) {
+                        String word = m.group(1);
+                        if (!word.equalsIgnoreCase("Забанен")) {
+                            count[0]++;
+                        }
+                    }
+                }
+            }
+            return Optional.empty();
+        }, Style.EMPTY);
+        return count[0];
     }
 
-    private boolean isHelper(String nick) {
-        return HELPERS_LIST.contains(nick.toLowerCase());
+    private static boolean isRecentlyBanned53(String nick) {
+        String lower = nick.toLowerCase(Locale.ROOT);
+        Long ts = recentlyBanned53.get(lower);
+        if (ts == null) return false;
+        if (System.currentTimeMillis() - ts > 600_000L) {
+            recentlyBanned53.remove(lower);
+            return false;
+        }
+        return true;
+    }
+
+    private static void markBanned53(String nick) {
+        recentlyBanned53.put(nick.toLowerCase(Locale.ROOT), System.currentTimeMillis());
+    }
+
+    private static boolean isHelper(String nick) {
+        return HELPERS_LIST.contains(nick.toLowerCase(Locale.ROOT));
     }
 
     static void enqueueCommand(String cmd) {
@@ -706,13 +722,4 @@ public class AutoModerClient implements ClientModInitializer {
     private record PendingRealname(String fakeNick, String messageText, long createdMs) {}
 
     private record PendingDonatorPunish(String donatorNick, DonatorActionType actionType, long deadlineMs) {}
-
-    private static class PendingWwSeen {
-        final String target;
-        long seenSentMs = 0;
-
-        PendingWwSeen(String target) {
-            this.target = target;
-        }
-    }
 }
