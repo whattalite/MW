@@ -116,9 +116,9 @@ public class AutoModerClient implements ClientModInitializer {
             Pattern.CASE_INSENSITIVE
     );
 
-    // Порт сервера в скопированной строке ("surv-2", "Сервер: surv-2")
+    // Порт сервера в скопированной строке ("surv-2", "server:surv-2", "Сервер: surv-2")
     private static final Pattern SERVER_PORT_PATTERN = Pattern.compile(
-            "(?:Сервер:\\s*|\\b)(surv-\\d+)\\b",
+            "(?:Сервер:\\s*|server:\\s*|\\b)(surv-\\d+)\\b",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -745,7 +745,7 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     private void issueDonatorPunishment(String donatorNick, DonatorActionType actionType, String details, String targetPort) {
-        String portSuffix = (targetPort != null && !targetPort.isEmpty()) ? " " + targetPort : "";
+        String portSuffix = (targetPort != null && !targetPort.isEmpty()) ? " server:" + targetPort : "";
         String banCmd = "ban " + donatorNick + " " + actionType.duration + " " + actionType.ruleCode + portSuffix;
         info(actionType.ruleCode + ": §e" + donatorNick + " §7(" + details + ") → §c/" + banCmd);
         enqueueCommand(banCmd);
@@ -787,7 +787,7 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     private void enqueueWithOptionalPort(String label, String nick, String cmd, String targetPort) {
-        String fullCmd = (targetPort != null && !targetPort.isEmpty()) ? cmd + " " + targetPort : cmd;
+        String fullCmd = (targetPort != null && !targetPort.isEmpty()) ? cmd + " server:" + targetPort : cmd;
         info(label + ": §e" + nick + " §7→ §c/" + fullCmd);
         enqueueCommand(fullCmd);
     }
