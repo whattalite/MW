@@ -1,526 +1,718 @@
 package com.automoder;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
-import net.minecraft.client.gui.DrawContext;
-import net.minecraft.client.gui.screen.Screen;
-import net.minecraft.client.gui.screen.option.KeybindsScreen;
-import net.minecraft.client.gui.widget.ButtonWidget;
-import net.minecraft.client.gui.widget.TextFieldWidget;
+import net.minecraft.client.option.KeyBinding;
 import net.minecraft.text.Text;
+import net.minecraft.util.Identifier;
+import org.lwjgl.glfw.GLFW;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
-public class AutoModerScreen extends Screen {
+public class AutoModerClient implements ClientModInitializer {
 
-    private static final int COL_BACKDROP     = 0x8006070A;
-    private static final int COL_WINDOW_BG    = 0xF5111318;
-    private static final int COL_SIDEBAR_BG   = 0xFA0C0E13;
-    private static final int COL_CARD_BG      = 0xFF171A22;
-    private static final int COL_CARD_HOVER   = 0xFF1F232E;
-    private static final int COL_BORDER       = 0xFF252A36;
-    private static final int COL_ACCENT       = 0xFF5B8DEF;
-    private static final int COL_ACCENT_SOFT  = 0x265B8DEF;
-    private static final int COL_TEXT_PRIMARY = 0xFFF3F4F6;
-    private static final int COL_TEXT_MUTED   = 0xFF8A91A4;
-    private static final int COL_SUCCESS      = 0xFF22C55E;
-    private static final int COL_SUCCESS_SOFT = 0x2422C55E;
-    private static final int COL_DANGER       = 0xFFEF4444;
-    private static final int COL_DANGER_SOFT  = 0x24EF4444;
-    private static final int COL_WARNING      = 0xFFF59E0B;
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("automoder.json");
 
-    private enum Tab {
-        OVERVIEW("Главная"),
-        SETTINGS("Настройки"),
-        RULES("Правила");
+    static ModConfig config = new ModConfig();
+    static KeyBinding toggleKey;
+    static KeyBinding menuKey;
 
-        final String title;
-        Tab(String title) { this.title = title; }
-    }
+    private static String lastClipboard = "";
+    private static boolean clipboardInitialized = false;
 
-    private record RuleEntry(String code, String title, String action) {}
+    private static final Queue<String> commandQueue = new ArrayDeque<>();
+    private static long lastCommandSentMs = 0;
 
-    private record VisualButton(
-            int x, int y, int w, int h,
-            String label,
-            int bg, int hoverBg,
-            int border, int hoverBorder,
-            int textColor,
-            Tab tabIcon,
-            boolean activeTab
-    ) {}
+    private static PendingRealname pendingRealname = null;
+    private static PendingWwSeen pendingWwSeen = null;
+    private static PendingDonatorPunish pendingDonatorPunish = null;
 
-    private static final List<RuleEntry> AUTO_RULES = List.of(
-            new RuleEntry("5.1", "Признание в читах в чате", "Бан 30д"),
-            new RuleEntry("5.3", "Сканирование /alts (из буфера)", "Бан навсегда"),
-            new RuleEntry("5.9", "Некорректный бан по 5.9 (сервер)", "Разбан + Бан 4ч"),
-            new RuleEntry("5.10", "Бан по 5.10 (проверка /doninfo)", "Разбан + Бан 4ч"),
-            new RuleEntry("5.12–5.15", "Некорректные наказания в списках", "Снятие + Бан 30м–4ч"),
-            new RuleEntry("6.1", "Оскорбления / угрозы в чате", "Подстановка /mute 1h"),
-            new RuleEntry("6.2", "Оскорбление администрации / хелперов", "Бан 5ч"),
-            new RuleEntry("6.3", "Оскорбление родных (чат / списки)", "Бан 2д"),
-            new RuleEntry("7.3", "Попрошайничество в чате", "Мут 30м"),
-            new RuleEntry("7.4", "Реклама ТГ / Дискорда / сайтов", "Бан 2д"),
-            new RuleEntry("7.5", "Реклама сторонних MC-серверов", "Бан навсегда"),
-            new RuleEntry("7.7", "Оскорбление проекта / сервера", "Бан навсегда"),
-            new RuleEntry("9.8", "Реклама /warp или /c join (/hist)", "Мут 30м → Бан 1ч"),
-            new RuleEntry("/ww", "Вызов на проверку из буфера", "/tpohere + чат (2с)")
+    static final Set<String> HELPERS_LIST = Set.of(
+            "nezex", "rooli303", "menendess1", "astr0hunter", "vict0r",
+            "kekey", "whattal1te", "kwickie", "l808", "iq_xlebywka"
     );
 
-    private final List<VisualButton> visualButtons = new ArrayList<>();
-    private Tab currentTab = Tab.OVERVIEW;
-    private int rulesOffset = 0;
-    private String nickDraft = AutoModerClient.config.myNick;
-    private TextFieldWidget nickField;
+    // Запрещённые пункты правил в причине для каждого типа действия донатера
+    private static final Set<String> FORBIDDEN_BAN_RULES = Set.of(
+            "5.2", "5.3", "5.4", "5.19", "6.1", "6.4", "7.1", "7.2", "7.3"
+    );
 
-    private int winX, winY, winW, winH;
-    private final int sidebarW = 132;
+    private static final Set<String> FORBIDDEN_MUTE_RULES = Set.of(
+            "5.1", "5.2", "5.3", "5.4", "5.5", "5.6", "5.7", "5.8", "5.9", "5.10",
+            "5.12", "5.13", "5.14", "5.15", "5.16", "5.17", "5.18", "5.19",
+            "6.2", "6.3", "6.4",
+            "7.4", "7.5", "7.6", "7.7", "7.8", "7.9", "7.10",
+            "8.1", "8.2",
+            "9.1", "9.2", "9.3", "9.4", "9.5", "9.6", "9.7"
+    );
 
-    public AutoModerScreen() {
-        super(Text.literal("AutoModer"));
+    private static final Set<String> FORBIDDEN_KICK_RULES = Set.of(
+            "5.1", "5.2", "5.3", "5.4", "5.5", "5.6", "5.7", "5.9", "5.10",
+            "5.12", "5.13", "5.14", "5.15", "5.16", "5.17", "5.18", "5.19",
+            "6.1", "6.2", "6.3", "6.4",
+            "7.4", "7.5", "7.6", "7.7", "7.8", "7.9", "7.10",
+            "8.1", "8.2",
+            "9.1", "9.2", "9.3", "9.4", "9.5", "9.6", "9.7", "9.8", "9.9", "10.0"
+    );
+
+    private static final Set<String> FORBIDDEN_WARN_RULES = Set.of(
+            "5.1", "5.2", "5.3", "5.4", "5.5", "5.6", "5.7", "5.9", "5.10",
+            "5.12", "5.13", "5.14", "5.15", "5.16", "5.17", "5.18", "5.19",
+            "6.1", "6.2", "6.3", "6.4",
+            "7.1", "7.2", "7.3", "7.4", "7.5", "7.6", "7.7", "7.8", "7.9", "7.10",
+            "8.1", "8.2",
+            "9.1", "9.2", "9.3", "9.4", "9.5", "9.6", "9.7"
+    );
+
+    private enum DonatorActionType {
+        BAN("4h", "5.12", FORBIDDEN_BAN_RULES),
+        MUTE("2h", "5.13", FORBIDDEN_MUTE_RULES),
+        KICK("1h", "5.14", FORBIDDEN_KICK_RULES),
+        WARN("30m", "5.15", FORBIDDEN_WARN_RULES);
+
+        final String duration;
+        final String ruleCode;
+        final Set<String> forbiddenRules;
+
+        DonatorActionType(String duration, String ruleCode, Set<String> forbiddenRules) {
+            this.duration = duration;
+            this.ruleCode = ruleCode;
+            this.forbiddenRules = forbiddenRules;
+        }
+
+        static DonatorActionType fromRussianVerb(String verb) {
+            String v = verb.toLowerCase(Locale.ROOT);
+            if (v.startsWith("забанен")) return BAN;
+            if (v.startsWith("замучен")) return MUTE;
+            if (v.startsWith("кикнут")) return KICK;
+            return WARN;
+        }
+    }
+
+    // 1-я строка: наказание (если выдал не модератор/хелпер/админ — действует дальше)
+    private static final Pattern PUNISH_HEADER_PATTERN = Pattern.compile(
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*[A-Za-z0-9_]{3,20}\\s+был\\s+(забанен|замучен|кикнут|предупрежд[её]н)\\s+([А-Яа-яЁёA-Za-z]+)\\s+([A-Za-z0-9_]{3,20})",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    // 2-я строка: причина наказания
+    private static final Pattern DONATOR_REASON_PATTERN = Pattern.compile(
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*Причина:\\s*(.+?)(?=\\s*(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*Время:|$)",
+            Pattern.CASE_INSENSITIVE | Pattern.DOTALL
+    );
+
+    private static final Pattern RULE_NUMBER_EXTRACT = Pattern.compile("\\b(\\d{1,2}\\.\\d{1,2})\\b");
+
+    // Разрешённые текстовые формулировки причин (если указаны словами без номера правила)
+    private static final Pattern VALID_WORD_REASONS = Pattern.compile(
+            "^(?:" +
+            "(?:оск\\S*|оскорбл\\S*|флуд\\S*|спам\\S*|капс\\S*|мат\\S*|нецензур\\S*|" +
+            "реклам\\S*|пиар\\S*|попрошай\\S*|чит\\S*|сторон\\S*|багоюз\\S*|дюп\\S*|" +
+            "помех\\S*|неадекват\\S*|провокац\\S*|обман\\S*|грифер\\S*|тим\\S*|лив\\S*|" +
+            "упом\\S*|родн\\S*|дезинф\\S*|выдач\\S*|попрошайничество)" +
+            ")(?:[\\s.,!\\-()\\[\\]]+.*)?$",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    // 7.4: пиар ТГК, Discord-сервера
+    private static final Pattern PROMO_TG_DC_74 = Pattern.compile(
+            "(?:https?://)?(?:t\\.me|telegram\\.me|tg://|discord\\.gg|discord\\.com/invite|dsc\\.gg)/[A-Za-z0-9_\\-+]+|" +
+            "(?:\\b(?:тгк|телеграм\\S*|телега|дс|дискорд\\S*)\\b.*?(?:подпис\\S*|заход\\S*|залет\\S*|вступай\\S*|ссылк\\S*|@\\w{4,}))|" +
+            "(?:(?:подпис\\S*|заход\\S*|залет\\S*|вступай\\S*|ссылк\\S*|@\\w{4,}).*?\\b(?:тгк|телеграм\\S*|телега|дс|дискорд\\S*)\\b)",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    // 7.5: пиар другого Minecraft-сервера
+    private static final Pattern PROMO_MC_SERVER_75 = Pattern.compile(
+            "(?:\\b(?:\\d{1,3}\\.){3}\\d{1,3}(?::\\d{2,5})?\\b)|" +
+            "(?:\\b(?!masedworld)[a-z0-9\\-]{3,25}\\.(?:ru|su|com|net|org|fun|me|pw|xyz|online|site|club|pro|gg|mc)(?::\\d{2,5})?\\b)|" +
+            "(?:\\b(?:заходите|залетайте|айпи|ip)\\s+(?:на\\s+)?(?:мой\\s+|новый\\s+|топ\\s+)?(?:серв\\S*|анарх\\S*|гриф\\S*))",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    // 7.7: оскорбление проекта / сервера
+    private static final Pattern SERVER_INSULT_77 = Pattern.compile(
+            "(?:\\b(?:серв\\S*|сервер\\S*|проект\\S*|масед\\S*|mased\\S*|mw|мв)\\b.*?" +
+            "(?:говн\\S*|хуйн\\S*|хует\\S*|помойк\\S*|параш\\S*|кал\\b|дерьм\\S*|мусор\\S*|уебищ\\S*|уёбищ\\S*|дрисн\\S*|шлак\\S*|сдох\\S*))|" +
+            "(?:(?:говн\\S*|хуйн\\S*|хует\\S*|помойк\\S*|параш\\S*|дерьм\\S*|мусор\\S*|уебищ\\S*|уёбищ\\S*|дрисн\\S*|шлак\\S*).*?" +
+            "\\b(?:серв\\S*|сервер\\S*|проект\\S*|масед\\S*|mased\\S*|mw|мв)\\b)",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    // 6.3: оскорбление / грубое упоминание родных
+    private static final Pattern FAMILY_INSULT_63 = Pattern.compile(
+            "(?:\\b(?:мам\\S*|мать|матер\\S*|мамаш\\S*|мамку|маму|маме|мамы|мама|матери|батя\\S*|бат[юеи]\\S*|отц\\S*|отец|пап[ауеы]\\S*|папаш\\S*|сестр\\S*|брат\\S*|родн\\S*|семь\\S*|дед\\S*|бабк\\S*|бабуш\\S*|родител\\S*|т[её]щ\\S*|отчим\\S*|мачех\\S*|сын\\S*|доч\\S*)\\b.*?" +
+            "(?:еб\\S*|ёб\\S*|трах\\S*|пидор\\S*|пидр\\S*|шлюх\\S*|сук\\S*|суч\\S*|мраз\\S*|хуй\\S*|хуе\\S*|хуё\\S*|хуи\\S*|бля\\S*|сос\\S*|сдох\\S*|умер\\S*|умр\\S*|подох\\S*|конч\\S*|уеб\\S*|уёб\\S*|гандон\\S*|гондон\\S*|шмар\\S*|шалав\\S*|даун\\S*|чмо\\S*|лох\\S*|тварь\\S*|твар\\S*|в\\s*канав\\S*|под\\s*забор\\S*|без\\s*мам\\S*|сирот\\S*|детдом\\S*))|" +
+            "(?:(?:еб\\S*|ёб\\S*|трах\\S*|пидор\\S*|пидр\\S*|шлюх\\S*|сук\\S*|суч\\S*|мраз\\S*|хуй\\S*|хуе\\S*|хуё\\S*|хуи\\S*|бля\\S*|сос\\S*|сдох\\S*|умер\\S*|умр\\S*|подох\\S*|конч\\S*|уеб\\S*|уёб\\S*|гандон\\S*|гондон\\S*|шмар\\S*|шалав\\S*|даун\\S*|чмо\\S*|лох\\S*|тварь\\S*|твар\\S*|в\\s*канав\\S*|под\\s*забор\\S*).*?" +
+            "\\b(?:мам\\S*|мать|матер\\S*|мамаш\\S*|батя\\S*|бат[юеи]\\S*|отц\\S*|отец|пап[ауеы]\\S*|сестр\\S*|брат\\S*|родн\\S*|семь\\S*|дед\\S*|бабк\\S*|бабуш\\S*|родител\\S*|отчим\\S*|мачех\\S*)\\b)|" +
+            "(?:\\b(?:mq|мкью|мкю|мать\\s*ебал|маму\\s*ебал|ебал\\s*мать|ебал\\s*маму|мать\\s*в\\s*канаве|без\\s*матери|сын\\s*шлюхи|сын\\s*шалавы|сын\\s*бляди|сын\\s*собаки|сын\\s*говна)\\b)",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    // 6.1: оскорбления, унижения и угрозы в чате и причинах
+    private static final Pattern INSULT_HUMILIATION_THREAT_61 = Pattern.compile(
+            "\\b(?:" +
+            "даун\\S*|еблан\\S*|ебанат\\S*|ебан\\S*|ебуч\\S*|пидор\\S*|пидр\\S*|пидарас\\S*|педик\\S*|" +
+            "хуесос\\S*|хуисос\\S*|хуйло\\S*|хуил\\S*|хуеплет\\S*|хуеплёт\\S*|" +
+            "уеб\\S*|уёб\\S*|уебок\\S*|уёбок\\S*|уебан\\S*|уебищ\\S*|уёбищ\\S*|" +
+            "шлюх\\S*|шалав\\S*|шмар\\S*|бляд\\S*|блят\\S*|мраз\\S*|тварь\\S*|твар\\S*|" +
+            "выбляд\\S*|выродок\\S*|гандон\\S*|гондон\\S*|чмо\\S*|чмошник\\S*|чмыр\\S*|" +
+            "долбоеб\\S*|долбоёб\\S*|долбаеб\\S*|долбаёб\\S*|дебил\\S*|дегенерат\\S*|имбецил\\S*|" +
+            "кретин\\S*|идиот\\S*|придурок\\S*|придур\\S*|мудак\\S*|мудил\\S*|мудозвон\\S*|" +
+            "сучар\\S*|сук[аи]\\b|псина\\S*|шавка\\S*|чушк\\S*|чухан\\S*|петух\\S*|петушар\\S*|" +
+            "гавноед\\S*|говноед\\S*|хуеглот\\S*|пиздобол\\S*|залуп\\S*|конч\\S*|" +
+            "опущен\\S*|терпил\\S*|соси\\S*|отсос\\S*|хуй\\s*соси|пошел\\s*нахуй|пошёл\\s*нахуй|иди\\s*нахуй|" +
+            "нищ\\S*|нищеброд\\S*|бездар\\S*|клоун\\S*|лох\\S*|лошар\\S*|бомж\\S*|слит\\S*|попущ\\S*|" +
+            "обоссан\\S*|обосран\\S*|беспомощ\\S*|жалк\\S*|позор\\S*|слабак\\S*|слаб\\S*|рак\\b|ракал\\S*|" +
+            "подсос\\S*|шестерк\\S*|шестёрк\\S*|раб\\b|рабыня\\S*|собака\\s*сутулая|черт\\b|чёрт\\b|" +
+            "сдохни\\S*|подохни\\S*|убью\\S*|убить\\s*тебя|вырежу\\S*|зарежу\\S*|вскройся\\S*|убейся\\S*|" +
+            "найду\\s*тебя|вычислю\\S*|по\\s*айпи\\s*вычислю|жди\\s*докс\\S*|задокс\\S*|доксн\\S*|" +
+            "сватн\\S*|засват\\S*|жди\\s*сват\\S*|взломаю\\S*|снесу\\s*тебе|ебало\\s*разобью|разобью\\s*ебало|" +
+            "зубы\\s*выбью|ноги\\s*переломаю|голову\\s*отрежу|повесься\\S*|захлебнись\\S*" +
+            ")\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern CHAT_MSG_PATTERN = Pattern.compile(
+            "^(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:\\[[^\\]]+\\]\\s*)*(?:[^\\s⇨»:\\[\\]]+\\s+){0,4}(~?[A-Za-z0-9_]{3,20})\\s*(?:⇨|»|:)\\s*(.+)$"
+    );
+
+    private static final Pattern REALNAME_PATTERN = Pattern.compile(
+            "^>?\\s*~?([A-Za-z0-9_]+)\\s+является\\s+([A-Za-z0-9_]+)",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern NICK_EXTRACT_PATTERN = Pattern.compile("([A-Za-z0-9_]{3,20})");
+
+    static String getToggleKeyName() {
+        return toggleKey != null ? toggleKey.getBoundKeyLocalizedText().getString() : "F8";
+    }
+
+    static String getMenuKeyName() {
+        return menuKey != null ? menuKey.getBoundKeyLocalizedText().getString() : "RShift";
     }
 
     @Override
-    protected void init() {
-        winW = Math.min(520, this.width - 32);
-        winH = Math.min(310, this.height - 24);
-        winX = (this.width - winW) / 2;
-        winY = (this.height - winH) / 2;
+    public void onInitializeClient() {
+        loadConfig();
+        DatabaseManager.verifySavedNickAsync();
 
-        rebuildWidgets();
-    }
+        KeyBinding.Category category = KeyBinding.Category.create(Identifier.of("automoder", "general"));
 
-    private void addFlatButton(int x, int y, int w, int h, String label, boolean isClose, ButtonWidget.PressAction onPress) {
-        addFlatButton(
-                x, y, w, h, label,
-                isClose ? COL_DANGER_SOFT : COL_CARD_BG,
-                isClose ? 0x44EF4444 : COL_CARD_HOVER,
-                COL_BORDER,
-                isClose ? COL_DANGER : COL_ACCENT,
-                isClose ? COL_DANGER : COL_TEXT_PRIMARY,
-                onPress
-        );
-    }
-
-    private void addFlatButton(int x, int y, int w, int h, String label, int bg, int textColor, ButtonWidget.PressAction onPress) {
-        addFlatButton(x, y, w, h, label, bg, COL_CARD_HOVER, COL_BORDER, COL_ACCENT, textColor, onPress);
-    }
-
-    private void addFlatButton(int x, int y, int w, int h, String label, int bg, int hoverBg, int border, int hoverBorder, int textColor, ButtonWidget.PressAction onPress) {
-        ButtonWidget widget = ButtonWidget.builder(Text.literal(label), onPress)
-                .dimensions(x, y, w, h)
-                .build();
-        this.addSelectableChild(widget);
-        visualButtons.add(new VisualButton(x, y, w, h, label, bg, hoverBg, border, hoverBorder, textColor, null, false));
-    }
-
-    private void addTabButton(int x, int y, int w, int h, Tab tab, boolean active, ButtonWidget.PressAction onPress) {
-        ButtonWidget widget = ButtonWidget.builder(Text.literal(tab.title), onPress)
-                .dimensions(x, y, w, h)
-                .build();
-        this.addSelectableChild(widget);
-        visualButtons.add(new VisualButton(
-                x, y, w, h, tab.title,
-                active ? COL_CARD_HOVER : 0x00000000,
-                active ? COL_CARD_HOVER : 0x18FFFFFF,
-                0x00000000, 0x00000000,
-                active ? COL_TEXT_PRIMARY : COL_TEXT_MUTED,
-                tab, active
+        toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.automoder.toggle",
+                GLFW.GLFW_KEY_F8,
+                category
         ));
+
+        menuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.automoder.menu",
+                GLFW.GLFW_KEY_RIGHT_SHIFT,
+                category
+        ));
+
+        registerCommands();
+        registerChatListener();
+        registerTickListener();
     }
 
-    private void rebuildWidgets() {
-        this.clearChildren();
-        visualButtons.clear();
+    private void registerCommands() {
+        ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+            dispatcher.register(ClientCommandManager.literal("ww")
+                    .executes(ctx -> {
+                        if (!DatabaseManager.isAuthorized()) {
+                            info("§cДоступ запрещён: §e" + DatabaseManager.getState().label + "§7. Зарегистрируйтесь через §e/automoder reg <ник>");
+                            return 0;
+                        }
 
-        int cx = winX + sidebarW + 16;
-        int cw = winW - sidebarW - 32;
+                        MinecraftClient client = MinecraftClient.getInstance();
+                        if (client.player == null || client.getNetworkHandler() == null) return 0;
 
-        addFlatButton(winX + winW - 28, winY + 10, 18, 18, "✕", true, btn -> this.close());
+                        String rawClip = client.keyboard.getClipboard();
+                        if (rawClip == null) rawClip = "";
+                        String cleanClip = stripColors(rawClip).trim();
 
-        Tab[] tabs = Tab.values();
-        for (int i = 0; i < tabs.length; i++) {
-            Tab tab = tabs[i];
-            int by = winY + 52 + i * 28;
-            addTabButton(winX + 8, by, sidebarW - 16, 24, tab, currentTab == tab, btn -> {
-                currentTab = tab;
-                rulesOffset = 0;
-                rebuildWidgets();
-            });
-        }
+                        String targetNick = extractNickFromClipboard(cleanClip);
+                        if (targetNick == null) {
+                            info("§cВ буфере обмена не найден ник игрока для /ww.");
+                            return 0;
+                        }
 
-        switch (currentTab) {
-            case OVERVIEW -> initOverview(cx, cw);
-            case SETTINGS -> initSettings(cx, cw);
-            case RULES -> initRules(cx, cw);
-        }
+                        enqueueCommand("ccheck call " + targetNick);
+                        enqueueCommand("tp " + targetNick);
+                        enqueueCommand("ccheck hold " + targetNick);
+                        enqueueCommand("seen " + targetNick);
+
+                        pendingWwSeen = new PendingWwSeen(targetNick);
+                        info("Вызов на проверку §e" + targetNick + "§7 запущен...");
+                        return 1;
+                    })
+            );
+
+            dispatcher.register(ClientCommandManager.literal("automoder")
+                    .executes(ctx -> {
+                        MinecraftClient client = MinecraftClient.getInstance();
+                        client.execute(() -> client.setScreen(new AutoModerScreen()));
+                        return 1;
+                    })
+                    .then(ClientCommandManager.literal("reg")
+                            .then(ClientCommandManager.argument("nick", StringArgumentType.word())
+                                    .executes(ctx -> {
+                                        String nick = StringArgumentType.getString(ctx, "nick");
+                                        info("Проверка и привязка ника §e" + nick + "§7 в базе данных...");
+                                        DatabaseManager.registerNickAsync(nick).thenAccept(st -> {
+                                            MinecraftClient.getInstance().execute(() -> {
+                                                if (st == DatabaseManager.AuthState.AUTHORIZED) {
+                                                    info("§aУспешно! Ник §e" + nick + " §aзакреплён за этим ПК. Мод активен.");
+                                                } else {
+                                                    info("§cОшибка регистрации: §e" + st.label);
+                                                }
+                                            });
+                                        });
+                                        return 1;
+                                    })))
+                    .then(ClientCommandManager.literal("toggle")
+                            .executes(ctx -> {
+                                if (!DatabaseManager.isAuthorized()) {
+                                    info("§cМод заблокирован: §e" + DatabaseManager.getState().label);
+                                    return 0;
+                                }
+                                config.enabled = !config.enabled;
+                                saveConfig();
+                                info("Статус мода: " + (config.enabled ? "§aВКЛ" : "§cВЫКЛ"));
+                                return 1;
+                            }))
+                    .then(ClientCommandManager.literal("status")
+                            .executes(ctx -> {
+                                info("Доступ: §e" + DatabaseManager.getState().label
+                                        + " §7| Работа: " + (config.enabled ? "§aВКЛ" : "§cВЫКЛ")
+                                        + " §7| Ожидание 2-й строки: " + (config.waitForReason ? "§aВКЛ (" + config.waitSeconds + "с)" : "§cВЫКЛ"));
+                                return 1;
+                            }))
+                    .then(ClientCommandManager.literal("db")
+                            .then(ClientCommandManager.argument("key", StringArgumentType.word())
+                                    .then(ClientCommandManager.literal("addhelper")
+                                            .then(ClientCommandManager.argument("nick", StringArgumentType.word())
+                                                    .executes(ctx -> handleDbAdmin(
+                                                            StringArgumentType.getString(ctx, "key"),
+                                                            "addhelper",
+                                                            StringArgumentType.getString(ctx, "nick")
+                                                    ))))
+                                    .then(ClientCommandManager.literal("delhelper")
+                                            .then(ClientCommandManager.argument("nick", StringArgumentType.word())
+                                                    .executes(ctx -> handleDbAdmin(
+                                                            StringArgumentType.getString(ctx, "key"),
+                                                            "delhelper",
+                                                            StringArgumentType.getString(ctx, "nick")
+                                                    ))))
+                                    .then(ClientCommandManager.literal("free")
+                                            .then(ClientCommandManager.argument("nick", StringArgumentType.word())
+                                                    .executes(ctx -> handleDbAdmin(
+                                                            StringArgumentType.getString(ctx, "key"),
+                                                            "free",
+                                                            StringArgumentType.getString(ctx, "nick")
+                                                    ))))
+                                    .then(ClientCommandManager.literal("occupy")
+                                            .then(ClientCommandManager.argument("nick", StringArgumentType.word())
+                                                    .executes(ctx -> handleDbAdmin(
+                                                            StringArgumentType.getString(ctx, "key"),
+                                                            "occupy",
+                                                            StringArgumentType.getString(ctx, "nick")
+                                                    ))))
+                            ))
+            );
+        });
     }
 
-    private void initOverview(int cx, int cw) {
-        boolean auth = DatabaseManager.isAuthorized();
-        boolean on = auth && AutoModerClient.config.enabled;
+    private int handleDbAdmin(String key, String action, String targetNick) {
+        if (!DatabaseManager.checkAdminKey(key)) {
+            info("§cНеверный админ-ключ базы данных.");
+            return 0;
+        }
+        switch (action) {
+            case "addhelper" -> DatabaseManager.adminSetHelper(targetNick, true)
+                    .thenAccept(ok -> MinecraftClient.getInstance().execute(() ->
+                            info(ok ? "§aНик §e" + targetNick + " §aдобавлен в список хелперов БД." : "§cОшибка записи в БД.")));
+            case "delhelper" -> DatabaseManager.adminSetHelper(targetNick, false)
+                    .thenAccept(ok -> MinecraftClient.getInstance().execute(() ->
+                            info(ok ? "§aНик §e" + targetNick + " §aудалён из списка хелперов и освобождён." : "§cОшибка записи в БД.")));
+            case "free" -> DatabaseManager.adminSetOccupied(targetNick, false)
+                    .thenAccept(ok -> MinecraftClient.getInstance().execute(() ->
+                            info(ok ? "§aПривязка ника §e" + targetNick + " §aсброшена (теперь свободен)." : "§cОшибка записи в БД.")));
+            case "occupy" -> DatabaseManager.adminSetOccupied(targetNick, true)
+                    .thenAccept(ok -> MinecraftClient.getInstance().execute(() ->
+                            info(ok ? "§aНик §e" + targetNick + " §aпомечен как занятый в БД." : "§cОшибка записи в БД.")));
+        }
+        return 1;
+    }
 
-        String statusLabel = !auth ? "ЗАБЛОКИРОВАН" : (on ? "● ВКЛЮЧЕН" : "○ НА ПАУЗЕ");
-        int statusBg = on ? COL_SUCCESS_SOFT : COL_DANGER_SOFT;
-        int statusCol = on ? COL_SUCCESS : COL_DANGER;
+    private void registerTickListener() {
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (client.player == null) return;
 
-        addFlatButton(
-                cx + cw - 102, winY + 54, 92, 22,
-                statusLabel, statusBg, statusCol,
-                btn -> {
-                    if (!DatabaseManager.isAuthorized()) {
-                        currentTab = Tab.SETTINGS;
-                        rebuildWidgets();
+            while (menuKey.wasPressed()) {
+                client.setScreen(new AutoModerScreen());
+            }
+
+            while (toggleKey.wasPressed()) {
+                if (!DatabaseManager.isAuthorized()) {
+                    info("§cМод не активирован: §e" + DatabaseManager.getState().label);
+                    continue;
+                }
+                config.enabled = !config.enabled;
+                saveConfig();
+                info("AutoModer: " + (config.enabled ? "§aВКЛЮЧЕН" : "§cВЫКЛЮЧЕН"));
+            }
+
+            if (!DatabaseManager.isAuthorized()) {
+                return;
+            }
+
+            long now = System.currentTimeMillis();
+
+            if (!commandQueue.isEmpty() && now - lastCommandSentMs >= 450) {
+                String cmd = commandQueue.poll();
+                if (cmd != null && client.getNetworkHandler() != null) {
+                    client.getNetworkHandler().sendChatCommand(cmd);
+                    lastCommandSentMs = now;
+                    if (pendingWwSeen != null && cmd.equalsIgnoreCase("seen " + pendingWwSeen.target)) {
+                        pendingWwSeen.seenSentMs = now;
+                    }
+                }
+            }
+
+            if (pendingWwSeen != null && pendingWwSeen.seenSentMs > 0) {
+                if (now - pendingWwSeen.seenSentMs >= 2500) {
+                    String leaver = pendingWwSeen.target;
+                    pendingWwSeen = null;
+                    info("Игрок §e" + leaver + "§7 не найден в /seen — бан за лив с проверки.");
+                    enqueueCommand("ban " + leaver + " 5.1[Лив с проверки]");
+                }
+            }
+
+            // Таймер ожидания 2-й строки (причины) для 5.12 / 5.13 / 5.14 / 5.15
+            if (pendingDonatorPunish != null && now >= pendingDonatorPunish.deadlineMs) {
+                PendingDonatorPunish p = pendingDonatorPunish;
+                pendingDonatorPunish = null;
+                issueDonatorPunishment(p.donatorNick, p.actionType, "время ожидания 2-й строки истекло");
+            }
+
+            if (!config.enabled) return;
+
+            String clip = client.keyboard.getClipboard();
+            if (clip == null) clip = "";
+
+            if (!clipboardInitialized) {
+                lastClipboard = clip;
+                clipboardInitialized = true;
+                return;
+            }
+
+            if (!clip.equals(lastClipboard)) {
+                lastClipboard = clip;
+                String cleanClip = stripColors(clip).trim();
+                if (!cleanClip.isEmpty()) {
+                    handleClipboardText(cleanClip);
+                }
+            }
+        });
+    }
+
+    private void registerChatListener() {
+        ClientReceiveMessageEvents.GAME.register((message, overlay) -> {
+            if (!DatabaseManager.isAuthorized() || !config.enabled) return;
+
+            String raw = stripColors(message.getString()).trim();
+            if (raw.isEmpty()) return;
+
+            long now = System.currentTimeMillis();
+
+            if (pendingWwSeen != null && pendingWwSeen.seenSentMs > 0) {
+                String lower = raw.toLowerCase();
+                if (lower.contains(pendingWwSeen.target.toLowerCase())) {
+                    if (lower.contains("онлайн") || lower.contains("в сети")) {
+                        info("Игрок §e" + pendingWwSeen.target + "§a в сети — проверка продолжается.");
+                        pendingWwSeen = null;
+                        return;
+                    } else if (lower.contains("оффлайн") || lower.contains("не найден")) {
+                        String leaver = pendingWwSeen.target;
+                        pendingWwSeen = null;
+                        enqueueCommand("ban " + leaver + " 5.1[Лив с проверки]");
                         return;
                     }
-                    AutoModerClient.config.enabled = !AutoModerClient.config.enabled;
-                    AutoModerClient.saveConfig();
-                    rebuildWidgets();
                 }
-        );
-
-        int halfW = (cw - 10) / 2;
-        int bottomY = winY + winH - 36;
-        addFlatButton(cx, bottomY, halfW, 24, "Авто-правила", false, btn -> {
-            currentTab = Tab.RULES;
-            rebuildWidgets();
-        });
-        addFlatButton(cx + halfW + 10, bottomY, halfW, 24, "Регистрация / Настройки", false, btn -> {
-            currentTab = Tab.SETTINGS;
-            rebuildWidgets();
-        });
-    }
-
-    private void initSettings(int cx, int cw) {
-        nickField = new TextFieldWidget(this.textRenderer, cx + 10, winY + 64, cw - 118, 20, Text.literal("Ник"));
-        nickField.setPlaceholder(Text.literal("Введите ник хелпера..."));
-        nickField.setText(nickDraft);
-        nickField.setChangedListener(s -> nickDraft = s);
-        this.addDrawableChild(nickField);
-
-        addFlatButton(
-                cx + cw - 102, winY + 64, 92, 20,
-                "Привязать к ПК",
-                COL_ACCENT_SOFT, COL_ACCENT,
-                btn -> {
-                    if (nickDraft.isBlank()) return;
-                    DatabaseManager.registerNickAsync(nickDraft).thenAccept(st -> {
-                        MinecraftClient.getInstance().execute(this::rebuildWidgets);
-                    });
-                    rebuildWidgets();
-                }
-        );
-
-        boolean enabled = AutoModerClient.config.enabled;
-        addFlatButton(
-                cx + cw - 92, winY + 102, 82, 20,
-                enabled ? "ВКЛЮЧЕН" : "ВЫКЛЮЧЕН",
-                enabled ? COL_SUCCESS_SOFT : COL_DANGER_SOFT,
-                enabled ? COL_SUCCESS : COL_DANGER,
-                btn -> {
-                    AutoModerClient.config.enabled = !AutoModerClient.config.enabled;
-                    AutoModerClient.saveConfig();
-                    rebuildWidgets();
-                }
-        );
-
-        boolean wait = AutoModerClient.config.waitForReason;
-        addFlatButton(
-                cx + cw - 92, winY + 140, 82, 20,
-                wait ? "ВКЛ" : "ВЫКЛ",
-                wait ? COL_SUCCESS_SOFT : COL_CARD_BG,
-                wait ? COL_SUCCESS : COL_TEXT_MUTED,
-                btn -> {
-                    AutoModerClient.config.waitForReason = !AutoModerClient.config.waitForReason;
-                    AutoModerClient.saveConfig();
-                    rebuildWidgets();
-                }
-        );
-
-        addFlatButton(cx + cw - 92, winY + 178, 22, 20, "-", false, btn -> {
-            if (AutoModerClient.config.waitSeconds > 1) {
-                AutoModerClient.config.waitSeconds--;
-                AutoModerClient.saveConfig();
-                rebuildWidgets();
             }
-        });
-        addFlatButton(cx + cw - 32, winY + 178, 22, 20, "+", false, btn -> {
-            if (AutoModerClient.config.waitSeconds < 6) {
-                AutoModerClient.config.waitSeconds++;
-                AutoModerClient.saveConfig();
-                rebuildWidgets();
-            }
-        });
 
-        addFlatButton(
-                cx + cw - 134, winY + 222, 124, 22,
-                "Настроить клавиши...",
-                COL_ACCENT_SOFT, COL_ACCENT,
-                btn -> {
-                    if (client != null) {
-                        client.setScreen(new KeybindsScreen(this, client.options));
+            if (pendingRealname != null) {
+                if (now - pendingRealname.createdMs > 5000) {
+                    pendingRealname = null;
+                } else {
+                    Matcher m = REALNAME_PATTERN.matcher(raw);
+                    if (m.find()) {
+                        String fake = m.group(1);
+                        String real = m.group(2);
+                        if (fake.equalsIgnoreCase(pendingRealname.fakeNick)) {
+                            String msgToProcess = pendingRealname.messageText;
+                            pendingRealname = null;
+                            processChatViolation(real, msgToProcess);
+                            return;
+                        }
                     }
                 }
-        );
-    }
-
-    private void initRules(int cx, int cw) {
-        int bottomY = winY + winH - 34;
-        addFlatButton(cx, bottomY, 80, 22, "▲ Вверх", false, btn -> {
-            if (rulesOffset > 0) {
-                rulesOffset--;
-                rebuildWidgets();
-            }
-        });
-        addFlatButton(cx + 88, bottomY, 80, 22, "▼ Вниз", false, btn -> {
-            int maxOffset = Math.max(0, AUTO_RULES.size() - 7);
-            if (rulesOffset < maxOffset) {
-                rulesOffset++;
-                rebuildWidgets();
             }
         });
     }
 
-    @Override
-    public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
-        context.fill(0, 0, this.width, this.height, COL_BACKDROP);
-    }
+    private void handleClipboardText(String text) {
+        long now = System.currentTimeMillis();
 
-    @Override
-    public void render(DrawContext context, int mouseX, int mouseY, float delta) {
-        this.renderBackground(context, mouseX, mouseY, delta);
+        String normalized = text.replaceAll("\\r?\\n+", " ")
+                                .replaceAll("\\s{2,}", " ")
+                                .trim();
 
-        context.fill(winX, winY, winX + winW, winY + winH, COL_WINDOW_BG);
-        drawBorder(context, winX, winY, winW, winH, COL_BORDER);
-
-        context.fill(winX + 1, winY + 1, winX + sidebarW, winY + winH - 1, COL_SIDEBAR_BG);
-        context.fill(winX + sidebarW, winY + 1, winX + sidebarW + 1, winY + winH - 1, COL_BORDER);
-
-        drawShieldIcon(context, winX + 14, winY + 15, COL_ACCENT);
-        context.drawText(this.textRenderer, "AutoModer", winX + 32, winY + 14, COL_TEXT_PRIMARY, false);
-        context.drawText(this.textRenderer, "панель контроля", winX + 32, winY + 25, COL_TEXT_MUTED, false);
-        context.fill(winX + 10, winY + 42, winX + sidebarW - 10, winY + 43, COL_BORDER);
-
-        context.fill(winX + 10, winY + winH - 38, winX + sidebarW - 10, winY + winH - 37, COL_BORDER);
-        drawUserIcon(context, winX + 14, winY + winH - 27, DatabaseManager.isAuthorized() ? COL_SUCCESS : COL_DANGER);
-        String nickText = AutoModerClient.config.myNick.isEmpty() ? "Не привязан" : AutoModerClient.config.myNick;
-        int nickCol = DatabaseManager.isAuthorized() ? COL_TEXT_PRIMARY : COL_DANGER;
-        context.drawText(this.textRenderer, trimText(nickText, 14), winX + 30, winY + winH - 29, nickCol, false);
-        context.drawText(this.textRenderer, DatabaseManager.isAuthorized() ? "Доступ: ОК" : "Заблокирован", winX + 30, winY + winH - 18, COL_TEXT_MUTED, false);
-
-        int cx = winX + sidebarW + 16;
-        int cw = winW - sidebarW - 32;
-        context.drawText(this.textRenderer, currentTab.title, cx, winY + 15, COL_TEXT_PRIMARY, false);
-        context.fill(cx, winY + 33, cx + cw, winY + 34, COL_BORDER);
-
-        switch (currentTab) {
-            case OVERVIEW -> renderOverview(context, cx, cw);
-            case SETTINGS -> renderSettings(context, cx, cw);
-            case RULES -> renderRules(context, cx, cw);
+        // 1. Если активно ожидание 2-й строки и скопирована строка "Причина: ..."
+        if (pendingDonatorPunish != null && now < pendingDonatorPunish.deadlineMs) {
+            Matcher reasonOnlyM = DONATOR_REASON_PATTERN.matcher(normalized);
+            Matcher headerCheckM = PUNISH_HEADER_PATTERN.matcher(normalized);
+            if (reasonOnlyM.find() && !headerCheckM.find()) {
+                PendingDonatorPunish p = pendingDonatorPunish;
+                pendingDonatorPunish = null;
+                String reason = reasonOnlyM.group(1).replace("»", "").trim();
+                evaluateDonatorReasonAndPunish(p.donatorNick, p.actionType, reason);
+                return;
+            }
         }
 
-        renderCustomButtons(context, mouseX, mouseY);
-        super.render(context, mouseX, mouseY, delta);
-    }
+        // 2. Копирование наказания ("забанен", "замучен", "кикнут", "предупрежден")
+        Matcher headerM = PUNISH_HEADER_PATTERN.matcher(normalized);
+        if (headerM.find()) {
+            DonatorActionType actionType = DonatorActionType.fromRussianVerb(headerM.group(1));
+            String issuerRole = headerM.group(2).toLowerCase(Locale.ROOT);
+            String issuerNick = headerM.group(3).trim();
 
-    private void renderCustomButtons(DrawContext context, int mouseX, int mouseY) {
-        for (VisualButton b : visualButtons) {
-            boolean hovered = mouseX >= b.x() && mouseX < b.x() + b.w() && mouseY >= b.y() && mouseY < b.y() + b.h();
-            int bg = hovered ? b.hoverBg() : b.bg();
-            if ((bg >>> 24) > 0) {
-                context.fill(b.x(), b.y(), b.x() + b.w(), b.y() + b.h(), bg);
+            // Если наказание выдал модератор / хелпер / админ или игрок из списка персонала — пропускаем
+            if (issuerRole.startsWith("модер")
+                    || issuerRole.startsWith("хелпер")
+                    || issuerRole.startsWith("админ")
+                    || issuerRole.startsWith("куратор")
+                    || isHelper(issuerNick)) {
+                return;
             }
 
-            if (b.tabIcon() != null) {
-                if (b.activeTab()) {
-                    context.fill(b.x(), b.y() + 4, b.x() + 2, b.y() + b.h() - 4, COL_ACCENT);
-                }
-                int iconColor = b.activeTab() ? COL_ACCENT : COL_TEXT_MUTED;
-                int ix = b.x() + 8;
-                int iy = b.y() + 7;
-                switch (b.tabIcon()) {
-                    case OVERVIEW -> drawHomeIcon(context, ix, iy, iconColor);
-                    case SETTINGS -> drawSettingsIcon(context, ix, iy, iconColor);
-                    case RULES -> drawRulesIcon(context, ix, iy, iconColor);
-                }
-                context.drawText(this.textRenderer, b.label(), b.x() + 24, b.y() + 8, b.textColor(), false);
+            // Если в буфере сразу есть "Причина:" (скопированы обе строки)
+            Matcher inlineReasonM = DONATOR_REASON_PATTERN.matcher(normalized);
+            if (inlineReasonM.find()) {
+                pendingDonatorPunish = null;
+                String reason = inlineReasonM.group(1).replace("»", "").trim();
+                evaluateDonatorReasonAndPunish(issuerNick, actionType, reason);
+                return;
+            }
+
+            // Скопирована только 1-я строка
+            if (!config.waitForReason) {
+                pendingDonatorPunish = null;
+                issueDonatorPunishment(issuerNick, actionType, "мгновенная выдача");
             } else {
-                int border = hovered ? b.hoverBorder() : b.border();
-                if ((border >>> 24) > 0) {
-                    drawBorder(context, b.x(), b.y(), b.w(), b.h(), border);
-                }
-                int tw = this.textRenderer.getWidth(b.label());
-                int tx = b.x() + (b.w() - tw) / 2;
-                int ty = b.y() + (b.h() - 8) / 2;
-                context.drawText(this.textRenderer, b.label(), tx, ty, b.textColor(), false);
+                int waitSec = Math.max(1, Math.min(30, config.waitSeconds));
+                pendingDonatorPunish = new PendingDonatorPunish(issuerNick, actionType, now + waitSec * 1000L);
+                info("§7Зафиксировано действие (§e" + actionType.ruleCode + "§7) от §e" + issuerNick + "§7. Ожидание 2-й строки (§e" + waitSec + "с§7)...");
+            }
+            return;
+        }
+
+        // 3. Обычные сообщения игроков в чате (6.1 / 6.3 / 7.4 / 7.5 / 7.7 + /realname)
+        String firstLine = text.split("\\r?\\n")[0].trim();
+        Matcher chatMatcher = CHAT_MSG_PATTERN.matcher(firstLine);
+        if (chatMatcher.find()) {
+            String rawNick = chatMatcher.group(1);
+            String msgContent = chatMatcher.group(2).trim();
+
+            if (isHelper(rawNick.replace("~", ""))) {
+                return;
+            }
+
+            if (rawNick.startsWith("~")) {
+                String cleanFakeNick = rawNick.substring(1);
+                pendingRealname = new PendingRealname(cleanFakeNick, msgContent, now);
+                enqueueCommand("realname " + cleanFakeNick);
+            } else {
+                processChatViolation(rawNick, msgContent);
             }
         }
     }
 
-    private void renderOverview(GuiGraphicsExtractor context, int cx, int cw) {
-        drawCard(context, cx, winY + 44, cw, 42);
-        context.text(this.font, "Статус базы данных", cx + 12, winY + 52, COL_TEXT_PRIMARY, false);
-        int stateColor = DatabaseManager.isAuthorized() ? COL_SUCCESS : COL_DANGER;
-        context.text(this.font, DatabaseManager.getState().label, cx + 12, winY + 65, stateColor, false);
+    private void evaluateDonatorReasonAndPunish(String donatorNick, DonatorActionType actionType, String reason) {
+        if (reason.isEmpty()) {
+            issueDonatorPunishment(donatorNick, actionType, "пустая причина");
+            return;
+        }
 
-        int gap = 8;
-        int cardW = (cw - gap * 2) / 3;
-        int statsY = winY + 94;
+        // Проверка самой причины на нарушения правил (6.3, 7.5, 7.4, 7.7, 6.1)
+        if (checkAndPunishRuleViolation(donatorNick, reason, true)) {
+            return;
+        }
 
-        drawCard(context, cx, statsY, cardW, 44);
-        drawRulesIcon(context, cx + 10, statsY + 9, COL_ACCENT);
-        context.text(this.font, "5.12 - 5.15", cx + 25, statsY + 9, COL_TEXT_PRIMARY, false);
-        context.text(this.font, "Читы / Донатеры", cx + 10, statsY + 26, COL_TEXT_MUTED, false);
+        // Извлекаем все номера правил формата X.X из причины
+        Matcher ruleMatcher = RULE_NUMBER_EXTRACT.matcher(reason);
+        boolean foundAnyRuleNumber = false;
+        while (ruleMatcher.find()) {
+            foundAnyRuleNumber = true;
+            String ruleNum = ruleMatcher.group(1);
+            if (actionType.forbiddenRules.contains(ruleNum)) {
+                issueDonatorPunishment(donatorNick, actionType, "запрещённый пункт " + ruleNum + " для этого типа наказания");
+                return;
+            }
+        }
 
-        // --- ПЕРВЫЙ ФРАГМЕНТ ИЗ №2 (средняя карточка) ---
-        int c2x = cx + cardW + gap;
-        drawCard(context, c2x, statsY, cardW, 44);
-        drawChatIcon(context, c2x + 10, statsY + 9, COL_SUCCESS);
-        context.text(this.font, "6.1–7.7", c2x + 25, statsY + 9, COL_TEXT_PRIMARY, false);
-        context.text(this.font, "Чат (+realname)", c2x + 10, statsY + 26, COL_TEXT_MUTED, false);
+        // Если указан номер правила и он НЕ в списке запрещённых — наказание корректно
+        if (foundAnyRuleNumber) {
+            info("§aПункт правила в причине «§e" + reason + "§a» допустим — бан для §e" + donatorNick + "§a не требуется.");
+            return;
+        }
 
-        int c3x = cx + (cardW + gap) * 2;
-        drawCard(context, c3x, statsY, cardW, 44);
-        drawKeyIcon(context, c3x + 10, statsY + 9, COL_WARNING);
-        String keysLabel = trimText(AutoModerClient.getMenuKeyName() + " / " + AutoModerClient.getToggleKeyName(), 12);
-        context.text(this.font, keysLabel, c3x + 25, statsY + 9, COL_TEXT_PRIMARY, false);
-        context.text(this.font, "Меню / Пауза", c3x + 10, statsY + 26, COL_TEXT_MUTED, false);
+        // Если номер не указан, проверяем допустимые текстовые формулировки
+        if (VALID_WORD_REASONS.matcher(reason).matches()) {
+            info("§aПричина «§e" + reason + "§a» корректна — бан для §e" + donatorNick + "§a не требуется.");
+            return;
+        }
 
-        int featY = winY + 146;
-        drawCard(context, cx, featY, cw, 110);
-        context.text(this.font, "Активные модули (Survival 26.3)", cx + 12, featY + 10, COL_TEXT_PRIMARY, false);
+        // Любая другая некорректная причина -> 5.12 / 5.13 / 5.14 / 5.15
+        issueDonatorPunishment(donatorNick, actionType, "некорректная причина «" + reason + "»");
+    }
 
-        String waitInfo = AutoModerClient.config.waitSecondLine
-                ? "ВКЛ (" + AutoModerClient.config.waitSecondLineSeconds + " сек)"
-                : "ВЫКЛ (сразу бан)";
+    private void issueDonatorPunishment(String donatorNick, DonatorActionType actionType, String details) {
+        info(actionType.ruleCode + ": §e" + donatorNick + " §7(" + details + ") → §c/ban " + donatorNick + " " + actionType.duration + " " + actionType.ruleCode);
+        enqueueCommand("ban " + donatorNick + " " + actionType.duration + " " + actionType.ruleCode);
+    }
 
-        // --- ВТОРОЙ ФРАГМЕНТ ИЗ №2 (список пунктов внизу главной вкладки) ---
-        String[] items = {
-                "5.12–5.15: Бан 4ч / Мут 2ч / Кик 1ч / Варн 30м • 2-я строка: " + waitInfo,
-                "Чат и причины: 6.1 (оск/угрозы), 6.3 (родные), 7.4, 7.5, 7.7",
-                "/ww: ccheck call -> tp -> ccheck hold -> seen (авто-лив 5.1)",
-                "Быстрые панели банов по 5.1 и Многократному нарушению"
-        };
-        for (int i = 0; i < items.length; i++) {
-            int iy = featY + 28 + i * 19;
-            drawCheckIcon(context, cx + 12, iy, COL_SUCCESS);
-            context.text(this.font, items[i], cx + 25, iy, COL_TEXT_MUTED, false);
+    private void processChatViolation(String nick, String msg) {
+        checkAndPunishRuleViolation(nick, msg, false);
+    }
+
+    private boolean checkAndPunishRuleViolation(String nick, String text, boolean fromReason) {
+        String sourceTag = fromReason ? " в причине" : "";
+
+        if (FAMILY_INSULT_63.matcher(text).find()) {
+            info("6.3" + sourceTag + ": §e" + nick + " §7→ §c/ban " + nick + " 2d 6.3");
+            enqueueCommand("ban " + nick + " 2d 6.3");
+            return true;
+        }
+
+        if (PROMO_MC_SERVER_75.matcher(text).find()) {
+            info("7.5 (пиар сервера)" + sourceTag + ": §e" + nick + " §7→ §c/ban " + nick + " 7.5");
+            enqueueCommand("ban " + nick + " 7.5");
+            return true;
+        }
+
+        if (PROMO_TG_DC_74.matcher(text).find()) {
+            info("7.4 (пиар ТГК/ДС)" + sourceTag + ": §e" + nick + " §7→ §c/ban " + nick + " 7d 7.4");
+            enqueueCommand("ban " + nick + " 7d 7.4");
+            return true;
+        }
+
+        if (SERVER_INSULT_77.matcher(text).find()) {
+            info("7.7 (оск. сервера)" + sourceTag + ": §e" + nick + " §7→ §c/ban " + nick + " 7d 7.7");
+            enqueueCommand("ban " + nick + " 7d 7.7");
+            return true;
+        }
+
+        if (INSULT_HUMILIATION_THREAT_61.matcher(text).find()) {
+            info("6.1 (оск./унижение/угроза)" + sourceTag + ": §e" + nick + " §7→ §c/mute " + nick + " 2h 6.1");
+            enqueueCommand("mute " + nick + " 2h 6.1");
+            return true;
+        }
+
+        return false;
+    }
+
+    private static String extractNickFromClipboard(String cleanClip) {
+        Matcher chatM = CHAT_MSG_PATTERN.matcher(cleanClip.split("\\r?\\n")[0].trim());
+        if (chatM.find()) {
+            return chatM.group(1).replace("~", "");
+        }
+        Matcher nickM = NICK_EXTRACT_PATTERN.matcher(cleanClip);
+        if (nickM.find()) {
+            return nickM.group(1);
+        }
+        return null;
+    }
+
+    private boolean isHelper(String nick) {
+        return HELPERS_LIST.contains(nick.toLowerCase());
+    }
+
+    static void enqueueCommand(String cmd) {
+        commandQueue.add(cmd);
+    }
+
+    private static String stripColors(String input) {
+        return input.replaceAll("§.", "");
+    }
+
+    static void info(String msg) {
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client.inGameHud != null) {
+            client.inGameHud.getChatHud().addMessage(Text.literal("§8[§6AutoModer§8] §7" + msg));
         }
     }
 
-    private void renderSettings(DrawContext context, int cx, int cw) {
-        drawCard(context, cx, winY + 42, cw, 50);
-        String regTitle = "Ник хелпера (" + DatabaseManager.getState().label + ")";
-        int titleCol = DatabaseManager.isAuthorized() ? COL_SUCCESS : COL_WARNING;
-        context.drawText(this.textRenderer, regTitle, cx + 10, winY + 50, titleCol, false);
-
-        drawCard(context, cx, winY + 96, cw, 32);
-        context.drawText(this.textRenderer, "Мониторинг буфера обмена", cx + 10, winY + 108, COL_TEXT_PRIMARY, false);
-
-        drawCard(context, cx, winY + 134, cw, 32);
-        context.drawText(this.textRenderer, "Ожидание 2-й строки причины наказания", cx + 10, winY + 146, COL_TEXT_PRIMARY, false);
-
-        drawCard(context, cx, winY + 172, cw, 32);
-        context.drawText(this.textRenderer, "Время ожидания второй строки (сек.)", cx + 10, winY + 184, COL_TEXT_PRIMARY, false);
-        String secStr = AutoModerClient.config.waitSeconds + "с";
-        int sw = this.textRenderer.getWidth(secStr);
-        context.drawText(this.textRenderer, secStr, cx + cw - 51 - sw / 2, winY + 184, COL_ACCENT, false);
-
-        drawCard(context, cx, winY + 210, cw, 44);
-        context.drawText(this.textRenderer, "Горячие клавиши (из настроек игры):", cx + 10, winY + 219, COL_TEXT_PRIMARY, false);
-        String bindsInfo = "Меню: [" + AutoModerClient.getMenuKeyName() + "]  •  Пауза: [" + AutoModerClient.getToggleKeyName() + "]";
-        context.drawText(this.textRenderer, bindsInfo, cx + 10, winY + 235, COL_TEXT_MUTED, false);
-    }
-
-    private void renderRules(DrawContext context, int cx, int cw) {
-        int visible = Math.min(7, Math.max(0, AUTO_RULES.size() - rulesOffset));
-        for (int i = 0; i < visible; i++) {
-            RuleEntry entry = AUTO_RULES.get(rulesOffset + i);
-            int ry = winY + 42 + i * 32;
-            drawCard(context, cx, ry, cw, 28);
-
-            context.fill(cx + 6, ry + 6, cx + 56, ry + 22, COL_ACCENT_SOFT);
-            context.drawText(this.textRenderer, entry.code(), cx + 10, ry + 10, COL_ACCENT, false);
-
-            context.drawText(this.textRenderer, entry.title(), cx + 62, ry + 10, COL_TEXT_PRIMARY, false);
-
-            int aw = this.textRenderer.getWidth(entry.action());
-            context.drawText(this.textRenderer, entry.action(), cx + cw - aw - 8, ry + 10, COL_WARNING, false);
+    static void loadConfig() {
+        try {
+            if (Files.exists(CONFIG_PATH)) {
+                config = GSON.fromJson(Files.readString(CONFIG_PATH), ModConfig.class);
+                if (config == null) config = new ModConfig();
+                if (config.myNick == null) config.myNick = "";
+                if (config.waitSeconds < 1 || config.waitSeconds > 15) {
+                    config.waitSeconds = 3;
+                }
+            } else {
+                saveConfig();
+            }
+        } catch (IOException e) {
+            config = new ModConfig();
         }
     }
 
-    private static void drawCard(DrawContext ctx, int x, int y, int w, int h) {
-        ctx.fill(x, y, x + w, y + h, COL_CARD_BG);
-        drawBorder(ctx, x, y, w, h, COL_BORDER);
+    static void saveConfig() {
+        try {
+            Files.createDirectories(CONFIG_PATH.getParent());
+            Files.writeString(CONFIG_PATH, GSON.toJson(config));
+        } catch (IOException ignored) {
+        }
     }
 
-    private static void drawBorder(DrawContext ctx, int x, int y, int w, int h, int color) {
-        ctx.fill(x, y, x + w, y + 1, color);
-        ctx.fill(x, y + h - 1, x + w, y + h, color);
-        ctx.fill(x, y, x + 1, y + h, color);
-        ctx.fill(x + w - 1, y, x + w, y + h, color);
+    static class ModConfig {
+        boolean enabled = true;
+        String myNick = "";
+        boolean waitForReason = true;
+        int waitSeconds = 3;
     }
 
-    private static String trimText(String text, int maxChars) {
-        if (text.length() <= maxChars) return text;
-        return text.substring(0, Math.max(0, maxChars - 1)) + "…";
-    }
+    private record PendingRealname(String fakeNick, String messageText, long createdMs) {}
 
-    private static void drawShieldIcon(DrawContext ctx, int x, int y, int col) {
-        ctx.fill(x + 2, y + 1, x + 10, y + 3, col);
-        ctx.fill(x + 1, y + 3, x + 11, y + 8, col);
-        ctx.fill(x + 2, y + 8, x + 10, y + 10, col);
-        ctx.fill(x + 4, y + 10, x + 8, y + 12, col);
-        ctx.fill(x + 5, y + 12, x + 7, y + 13, col);
-    }
+    private record PendingDonatorPunish(String donatorNick, DonatorActionType actionType, long deadlineMs) {}
 
-    private static void drawHomeIcon(DrawContext ctx, int x, int y, int col) {
-        ctx.fill(x + 4, y + 1, x + 6, y + 2, col);
-        ctx.fill(x + 3, y + 2, x + 7, y + 3, col);
-        ctx.fill(x + 2, y + 3, x + 8, y + 4, col);
-        ctx.fill(x + 1, y + 4, x + 9, y + 5, col);
-        ctx.fill(x + 2, y + 5, x + 8, y + 9, col);
-        ctx.fill(x + 4, y + 6, x + 6, y + 9, COL_SIDEBAR_BG);
-    }
+    private static class PendingWwSeen {
+        final String target;
+        long seenSentMs = 0;
 
-    private static void drawSettingsIcon(DrawContext ctx, int x, int y, int col) {
-        ctx.fill(x + 4, y, x + 6, y + 10, col);
-        ctx.fill(x, y + 4, x + 10, y + 6, col);
-        ctx.fill(x + 2, y + 2, x + 8, y + 8, col);
-        ctx.fill(x + 4, y + 4, x + 6, y + 6, COL_SIDEBAR_BG);
-    }
-
-    private static void drawRulesIcon(DrawContext ctx, int x, int y, int col) {
-        drawBorder(ctx, x + 1, y, 8, 10, col);
-        ctx.fill(x + 3, y + 2, x + 7, y + 3, col);
-        ctx.fill(x + 3, y + 4, x + 7, y + 5, col);
-        ctx.fill(x + 3, y + 6, x + 6, y + 7, col);
-    }
-
-    private static void drawUserIcon(DrawContext ctx, int x, int y, int col) {
-        ctx.fill(x + 3, y + 1, x + 7, y + 4, col);
-        ctx.fill(x + 2, y + 5, x + 8, y + 6, col);
-        ctx.fill(x + 1, y + 6, x + 9, y + 9, col);
-    }
-
-    private static void drawChatIcon(DrawContext ctx, int x, int y, int col) {
-        ctx.fill(x + 1, y + 1, x + 9, y + 7, col);
-        ctx.fill(x + 2, y + 7, x + 4, y + 9, col);
-    }
-
-    private static void drawKeyIcon(DrawContext ctx, int x, int y, int col) {
-        drawBorder(ctx, x + 1, y + 2, 4, 4, col);
-        ctx.fill(x + 5, y + 3, x + 9, y + 4, col);
-        ctx.fill(x + 7, y + 4, x + 8, y + 6, col);
-        ctx.fill(x + 8, y + 4, x + 9, y + 6, col);
-    }
-
-    private static void drawCheckIcon(DrawContext ctx, int x, int y, int col) {
-        ctx.fill(x + 1, y + 4, x + 2, y + 6, col);
-        ctx.fill(x + 2, y + 5, x + 4, y + 7, col);
-        ctx.fill(x + 4, y + 4, x + 5, y + 6, col);
-        ctx.fill(x + 5, y + 3, x + 6, y + 5, col);
-        ctx.fill(x + 6, y + 2, x + 7, y + 4, col);
-        ctx.fill(x + 7, y + 1, x + 8, y + 3, col);
+        PendingWwSeen(String target) {
+            this.target = target;
+        }
     }
 }
