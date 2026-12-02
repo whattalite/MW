@@ -300,7 +300,7 @@ public class AutoModerClient implements ClientModInitializer {
             }
 
             // Отправка очереди команд с интервалом 150 мс
-            if (!commandQueue.isEmpty() && now - lastCommandSentMs >= 150) {
+            if (!commandQueue.isEmpty() && now - lastCommandSentMs >= 900) {
                 String cmd = commandQueue.poll();
                 if (cmd != null && client.getNetworkHandler() != null) {
                     client.getNetworkHandler().sendChatCommand(cmd);
