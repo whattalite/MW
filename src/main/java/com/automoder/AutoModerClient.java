@@ -36,8 +36,8 @@ public class AutoModerClient implements ClientModInitializer {
     private static String lastClipboard = "";
     private static boolean clipboardInitialized = false;
 
-    private static final Queue<String> commandQueue = new ArrayDeque<>();
-    private static long lastCommandSentMs = 0;
+    private static final Queue<QueuedAction> actionQueue = new ArrayDeque<>();
+    private static long nextActionAllowedMs = 0;
 
     private static PendingRealname pendingRealname = null;
     private static PendingDonatorPunish pendingDonatorPunish = null;
@@ -245,6 +245,36 @@ public class AutoModerClient implements ClientModInitializer {
 
     private void registerCommands() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+            dispatcher.register(ClientCommandManager.literal("ww")
+                    .executes(ctx -> {
+                        if (!DatabaseManager.isAuthorized()) {
+                            info("§cДоступ запрещён: §e" + DatabaseManager.getState().label + "§7. Зарегистрируйтесь через §e/automoder reg <ник>");
+                            return 0;
+                        }
+
+                        MinecraftClient client = MinecraftClient.getInstance();
+                        if (client.player == null || client.getNetworkHandler() == null) return 0;
+
+                        String rawClip = client.keyboard.getClipboard();
+                        if (rawClip == null) rawClip = "";
+                        String cleanClip = stripColors(rawClip).trim();
+
+                        String targetNick = extractNickFromClipboard(cleanClip);
+                        if (targetNick == null) {
+                            info("§cВ буфере обмена не найден ник игрока для /ww.");
+                            return 0;
+                        }
+
+                        enqueueCommandWithDelay("tpohere " + targetNick, 2000);
+                        enqueueChatMessage(
+                                targetNick + " Приветствую, необходимо добавиться в дискорд для проведения проверки на запрещённые модификаторы, юз: yostaaa | У вас есть 5 минут чтобы оставить заявку | В Случае ОТКАЗА/ИГНОРИРОВАНИЯ просьбы пройти на проверку = моментальная блокировка"
+                        );
+
+                        info("Вызов на проверку §e" + targetNick + "§7 отправлен (/tpohere + сообщение в чат).");
+                        return 1;
+                    })
+            );
+
             dispatcher.register(ClientCommandManager.literal("automoder")
                     .executes(ctx -> {
                         MinecraftClient client = MinecraftClient.getInstance();
@@ -366,11 +396,15 @@ public class AutoModerClient implements ClientModInitializer {
 
             long now = System.currentTimeMillis();
 
-            if (!commandQueue.isEmpty() && now - lastCommandSentMs >= 450) {
-                String cmd = commandQueue.poll();
-                if (cmd != null && client.getNetworkHandler() != null) {
-                    client.getNetworkHandler().sendChatCommand(cmd);
-                    lastCommandSentMs = now;
+            if (!actionQueue.isEmpty() && now >= nextActionAllowedMs) {
+                QueuedAction action = actionQueue.poll();
+                if (action != null && client.getNetworkHandler() != null) {
+                    if (action.isCommand) {
+                        client.getNetworkHandler().sendChatCommand(action.payload);
+                    } else {
+                        client.getNetworkHandler().sendChatMessage(action.payload);
+                    }
+                    nextActionAllowedMs = now + action.delayAfterMs;
                 }
             }
 
@@ -630,6 +664,18 @@ public class AutoModerClient implements ClientModInitializer {
         return false;
     }
 
+    private static String extractNickFromClipboard(String cleanClip) {
+        Matcher chatM = CHAT_MSG_PATTERN.matcher(cleanClip.split("\\r?\\n")[0].trim());
+        if (chatM.find()) {
+            return chatM.group(1).replace("~", "");
+        }
+        Matcher nickM = NICK_EXTRACT_PATTERN.matcher(cleanClip);
+        if (nickM.find()) {
+            return nickM.group(1);
+        }
+        return null;
+    }
+
     private static int countRedNicksInMessage(Text message) {
         final int[] count = {0};
         message.visit((style, part) -> {
@@ -673,7 +719,15 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     static void enqueueCommand(String cmd) {
-        commandQueue.add(cmd);
+        actionQueue.add(new QueuedAction(true, cmd, 450));
+    }
+
+    static void enqueueCommandWithDelay(String cmd, long delayAfterMs) {
+        actionQueue.add(new QueuedAction(true, cmd, delayAfterMs));
+    }
+
+    static void enqueueChatMessage(String message) {
+        actionQueue.add(new QueuedAction(false, message, 450));
     }
 
     private static String stripColors(String input) {
@@ -718,6 +772,8 @@ public class AutoModerClient implements ClientModInitializer {
         boolean waitForReason = true;
         int waitSeconds = 3;
     }
+
+    private record QueuedAction(boolean isCommand, String payload, long delayAfterMs) {}
 
     private record PendingRealname(String fakeNick, String messageText, long createdMs) {}
 
