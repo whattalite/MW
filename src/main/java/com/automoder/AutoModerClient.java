@@ -116,26 +116,32 @@ public class AutoModerClient implements ClientModInitializer {
             Pattern.CASE_INSENSITIVE
     );
 
+    // Порт сервера в скопированной строке ("surv-2", "Сервер: surv-2")
+    private static final Pattern SERVER_PORT_PATTERN = Pattern.compile(
+            "(?:Сервер:\\s*|\\b)(surv-\\d+)\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+
     // 1-я строка из чата: "<Ник> был забанен/замучен/кикнут/предупрежден <Должность> <Ник>"
     private static final Pattern PUNISH_HEADER_PATTERN = Pattern.compile(
             "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*[A-Za-z0-9_]{3,20}\\s+(?:был\\s+)?(забанен|замучен|кикнут|предупрежд[её]н)\\s+([А-Яа-яЁёA-Za-z]+)\\s+([A-Za-z0-9_]{3,20})",
             Pattern.CASE_INSENSITIVE
     );
 
-    // Строка из /kicklist (и других списков):
-    // 1) "Target кикнут игроком Issuer ..." / "Target был кикнут (Роль) Issuer ..."
-    private static final Pattern KICKLIST_PASSIVE_PATTERN = Pattern.compile(
-            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:#\\d+\\s*)?(?:Игрок\\s+)?[A-Za-z0-9_]{3,20}\\s+(?:был\\s+)?кикнут\\s+(?:([А-Яа-яЁёA-Za-z]+)\\s+)?([A-Za-z0-9_]{3,20})",
+    // Строки из /kicklist, /banlist, /mutelist, /warnlist:
+    // 1) "Target забанен/замучен/кикнут/предупрежден (игроком/Роль) Issuer ..."
+    private static final Pattern LIST_PASSIVE_PATTERN = Pattern.compile(
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:#\\d+\\s*)?(?:Игрок\\s+)?[A-Za-z0-9_]{3,20}\\s+(?:был\\s+)?(забанен|замучен|кикнут|предупрежд[её]н)\\s+(?:([А-Яа-яЁёA-Za-z]+)\\s+)?([A-Za-z0-9_]{3,20})",
             Pattern.CASE_INSENSITIVE
     );
 
-    // 2) "(Роль) Issuer кикнул (игрока) Target ..."
-    private static final Pattern KICKLIST_ACTIVE_PATTERN = Pattern.compile(
-            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:#\\d+\\s*)?(?:\\[[^\\]]+\\]\\s*)?(?:([А-Яа-яЁёA-Za-z]+)\\s+)?([A-Za-z0-9_]{3,20})\\s+кикнул\\s+(?:игрока\\s+)?[A-Za-z0-9_]{3,20}",
+    // 2) "(Роль) Issuer забанил/замутил/кикнул/предупредил (игрока) Target ..."
+    private static final Pattern LIST_ACTIVE_PATTERN = Pattern.compile(
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:#\\d+\\s*)?(?:\\[[^\\]]+\\]\\s*)?(?:([А-Яа-яЁёA-Za-z]+)\\s+)?([A-Za-z0-9_]{3,20})\\s+(забанил|замутил|кикнул|предупредил)\\s+(?:игрока\\s+)?[A-Za-z0-9_]{3,20}",
             Pattern.CASE_INSENSITIVE
     );
 
-    // Причина наказания (из 2-й строки чата или из /kicklist)
+    // Причина наказания (из 2-й строки чата или из листов)
     private static final Pattern DONATOR_REASON_PATTERN = Pattern.compile(
             "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*Причина:\\s*(.+?)(?=\\s*(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*(?:Время|Дата|Истекает|Сервер):|\\)|\\]|$)",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL
@@ -444,7 +450,7 @@ public class AutoModerClient implements ClientModInitializer {
             if (pendingDonatorPunish != null && now >= pendingDonatorPunish.deadlineMs) {
                 PendingDonatorPunish p = pendingDonatorPunish;
                 pendingDonatorPunish = null;
-                issueDonatorPunishment(p.donatorNick, p.actionType, "время ожидания 2-й строки истекло");
+                issueDonatorPunishment(p.donatorNick, p.actionType, "время ожидания 2-й строки истекло", p.targetPort);
             }
 
             if (!config.enabled) return;
@@ -525,7 +531,6 @@ public class AutoModerClient implements ClientModInitializer {
             if (isHelper(targetNick)) {
                 return;
             }
-            // Срабатывает только если /alts действительно появлялся в чате в этой сессии (не старше 5 минут)
             if (!targetNick.equalsIgnoreCase(lastScannedAltsTarget) || now - lastScannedAltsMs > 300_000L) {
                 return;
             }
@@ -547,6 +552,8 @@ public class AutoModerClient implements ClientModInitializer {
                                 .replaceAll("\\s{2,}", " ")
                                 .trim();
 
+        String detectedPort = extractServerPort(normalized);
+
         // 1. Если активно ожидание 2-й строки и скопирована строка "Причина: ..."
         if (pendingDonatorPunish != null && now < pendingDonatorPunish.deadlineMs) {
             Matcher reasonOnlyM = DONATOR_REASON_PATTERN.matcher(normalized);
@@ -554,8 +561,9 @@ public class AutoModerClient implements ClientModInitializer {
             if (reasonOnlyM.find() && !headerCheckM.find()) {
                 PendingDonatorPunish p = pendingDonatorPunish;
                 pendingDonatorPunish = null;
+                String port = detectedPort != null ? detectedPort : p.targetPort;
                 String reason = cleanReasonText(reasonOnlyM.group(1));
-                evaluateDonatorReasonAndPunish(p.donatorNick, p.actionType, reason);
+                evaluateDonatorReasonAndPunish(p.donatorNick, p.actionType, reason, port);
                 return;
             }
         }
@@ -575,23 +583,23 @@ public class AutoModerClient implements ClientModInitializer {
             if (inlineReasonM.find()) {
                 pendingDonatorPunish = null;
                 String reason = cleanReasonText(inlineReasonM.group(1));
-                evaluateDonatorReasonAndPunish(issuerNick, actionType, reason);
+                evaluateDonatorReasonAndPunish(issuerNick, actionType, reason, detectedPort);
                 return;
             }
 
             if (!config.waitForReason) {
                 pendingDonatorPunish = null;
-                issueDonatorPunishment(issuerNick, actionType, "мгновенная выдача");
+                issueDonatorPunishment(issuerNick, actionType, "мгновенная выдача", detectedPort);
             } else {
                 int waitSec = Math.max(1, Math.min(30, config.waitSeconds));
-                pendingDonatorPunish = new PendingDonatorPunish(issuerNick, actionType, now + waitSec * 1000L);
+                pendingDonatorPunish = new PendingDonatorPunish(issuerNick, actionType, now + waitSec * 1000L, detectedPort);
                 info("§7Зафиксировано действие (§e" + actionType.ruleCode + "§7) от §e" + issuerNick + "§7. Ожидание 2-й строки (§e" + waitSec + "с§7)...");
             }
             return;
         }
 
-        // 3. Строка из /kicklist (5.14) — однострочная запись о кике
-        if (tryHandleKicklistLine(normalized)) {
+        // 3. Строка из листов наказаний (/kicklist, /banlist, /mutelist, /warnlist)
+        if (tryHandlePunishListLine(normalized, detectedPort)) {
             return;
         }
 
@@ -616,31 +624,37 @@ public class AutoModerClient implements ClientModInitializer {
         }
     }
 
-    private boolean tryHandleKicklistLine(String normalized) {
+    private boolean tryHandlePunishListLine(String normalized, String targetPort) {
         String lower = normalized.toLowerCase(Locale.ROOT);
-        if (!lower.contains("кикнут") && !lower.contains("кикнул")) {
+        if (!lower.contains("забанен") && !lower.contains("забанил")
+                && !lower.contains("замучен") && !lower.contains("замутил")
+                && !lower.contains("кикнут") && !lower.contains("кикнул")
+                && !lower.contains("предупрежд") && !lower.contains("предупредил")) {
             return false;
         }
 
+        DonatorActionType actionType = null;
         String issuerRole = "";
         String issuerNick = null;
         int matchEnd = 0;
 
-        Matcher passiveM = KICKLIST_PASSIVE_PATTERN.matcher(normalized);
+        Matcher passiveM = LIST_PASSIVE_PATTERN.matcher(normalized);
         if (passiveM.find()) {
-            issuerRole = passiveM.group(1) != null ? passiveM.group(1).toLowerCase(Locale.ROOT) : "";
-            issuerNick = passiveM.group(2).trim();
+            actionType = DonatorActionType.fromRussianVerb(passiveM.group(1));
+            issuerRole = passiveM.group(2) != null ? passiveM.group(2).toLowerCase(Locale.ROOT) : "";
+            issuerNick = passiveM.group(3).trim();
             matchEnd = passiveM.end();
         } else {
-            Matcher activeM = KICKLIST_ACTIVE_PATTERN.matcher(normalized);
+            Matcher activeM = LIST_ACTIVE_PATTERN.matcher(normalized);
             if (activeM.find()) {
                 issuerRole = activeM.group(1) != null ? activeM.group(1).toLowerCase(Locale.ROOT) : "";
                 issuerNick = activeM.group(2).trim();
+                actionType = DonatorActionType.fromRussianVerb(activeM.group(3));
                 matchEnd = activeM.end();
             }
         }
 
-        if (issuerNick == null || issuerNick.isEmpty()) {
+        if (actionType == null || issuerNick == null || issuerNick.isEmpty()) {
             return false;
         }
 
@@ -650,11 +664,10 @@ public class AutoModerClient implements ClientModInitializer {
 
         pendingDonatorPunish = null;
 
-        // Ищем причину в этой же строке (после "Причина:" или после разделителей | / — / - / ())
         Matcher reasonM = DONATOR_REASON_PATTERN.matcher(normalized);
         if (reasonM.find()) {
             String reason = cleanReasonText(reasonM.group(1));
-            evaluateDonatorReasonAndPunish(issuerNick, DonatorActionType.KICK, reason);
+            evaluateDonatorReasonAndPunish(issuerNick, actionType, reason, targetPort);
             return true;
         }
 
@@ -663,12 +676,23 @@ public class AutoModerClient implements ClientModInitializer {
                 .replaceFirst("[)\\]]+$", "")
                 .trim();
 
-        if (!tail.isEmpty() && !tail.toLowerCase(Locale.ROOT).startsWith("время") && !tail.toLowerCase(Locale.ROOT).startsWith("дата")) {
-            evaluateDonatorReasonAndPunish(issuerNick, DonatorActionType.KICK, cleanReasonText(tail));
+        if (!tail.isEmpty()
+                && !tail.toLowerCase(Locale.ROOT).startsWith("время")
+                && !tail.toLowerCase(Locale.ROOT).startsWith("дата")
+                && !tail.toLowerCase(Locale.ROOT).startsWith("сервер")) {
+            evaluateDonatorReasonAndPunish(issuerNick, actionType, cleanReasonText(tail), targetPort);
         } else {
-            issueDonatorPunishment(issuerNick, DonatorActionType.KICK, "из /kicklist (без причины)");
+            issueDonatorPunishment(issuerNick, actionType, "из листа (без причины)", targetPort);
         }
         return true;
+    }
+
+    private static String extractServerPort(String text) {
+        Matcher m = SERVER_PORT_PATTERN.matcher(text);
+        if (m.find()) {
+            return m.group(1).toLowerCase(Locale.ROOT);
+        }
+        return null;
     }
 
     private static String cleanReasonText(String rawReason) {
@@ -686,88 +710,86 @@ public class AutoModerClient implements ClientModInitializer {
                 || roleLower.startsWith("куратор");
     }
 
-    private void evaluateDonatorReasonAndPunish(String donatorNick, DonatorActionType actionType, String reason) {
+    private void evaluateDonatorReasonAndPunish(String donatorNick, DonatorActionType actionType, String reason, String targetPort) {
         if (reason.isEmpty()) {
-            issueDonatorPunishment(donatorNick, actionType, "пустая причина");
+            issueDonatorPunishment(donatorNick, actionType, "пустая причина", targetPort);
             return;
         }
 
-        // Проверка самой причины на нарушения правил (6.3, 7.5, 7.4, 7.7, 6.1)
-        if (checkAndPunishRuleViolation(donatorNick, reason, true)) {
+        if (checkAndPunishRuleViolation(donatorNick, reason, true, targetPort)) {
             return;
         }
 
-        // Извлекаем все номера правил формата X.X из причины
         Matcher ruleMatcher = RULE_NUMBER_EXTRACT.matcher(reason);
         boolean foundAnyRuleNumber = false;
         while (ruleMatcher.find()) {
             foundAnyRuleNumber = true;
             String ruleNum = ruleMatcher.group(1);
             if (actionType.forbiddenRules.contains(ruleNum)) {
-                issueDonatorPunishment(donatorNick, actionType, "запрещённый пункт " + ruleNum + " для этого типа наказания");
+                issueDonatorPunishment(donatorNick, actionType, "запрещённый пункт " + ruleNum + " для этого типа наказания", targetPort);
                 return;
             }
         }
 
-        // Если указан номер правила и он НЕ в списке запрещённых — наказание корректно
         if (foundAnyRuleNumber) {
             info("§aПункт правила в причине «§e" + reason + "§a» допустим — бан для §e" + donatorNick + "§a не требуется.");
             return;
         }
 
-        // Если номер не указан, проверяем допустимые текстовые формулировки
         if (VALID_WORD_REASONS.matcher(reason).matches()) {
             info("§aПричина «§e" + reason + "§a» корректна — бан для §e" + donatorNick + "§a не требуется.");
             return;
         }
 
-        // Любая другая некорректная причина -> 5.12 / 5.13 / 5.14 / 5.15
-        issueDonatorPunishment(donatorNick, actionType, "некорректная причина «" + reason + "»");
+        issueDonatorPunishment(donatorNick, actionType, "некорректная причина «" + reason + "»", targetPort);
     }
 
-    private void issueDonatorPunishment(String donatorNick, DonatorActionType actionType, String details) {
-        info(actionType.ruleCode + ": §e" + donatorNick + " §7(" + details + ") → §c/ban " + donatorNick + " " + actionType.duration + " " + actionType.ruleCode);
-        enqueueCommand("ban " + donatorNick + " " + actionType.duration + " " + actionType.ruleCode);
+    private void issueDonatorPunishment(String donatorNick, DonatorActionType actionType, String details, String targetPort) {
+        String portSuffix = (targetPort != null && !targetPort.isEmpty()) ? " " + targetPort : "";
+        String banCmd = "ban " + donatorNick + " " + actionType.duration + " " + actionType.ruleCode + portSuffix;
+        info(actionType.ruleCode + ": §e" + donatorNick + " §7(" + details + ") → §c/" + banCmd);
+        enqueueCommand(banCmd);
     }
 
     private void processChatViolation(String nick, String msg) {
-        checkAndPunishRuleViolation(nick, msg, false);
+        checkAndPunishRuleViolation(nick, msg, false, null);
     }
 
-    private boolean checkAndPunishRuleViolation(String nick, String text, boolean fromReason) {
+    private boolean checkAndPunishRuleViolation(String nick, String text, boolean fromReason, String targetPort) {
         String sourceTag = fromReason ? " в причине" : "";
 
         if (FAMILY_INSULT_63.matcher(text).find()) {
-            info("6.3" + sourceTag + ": §e" + nick + " §7→ §c/ban " + nick + " 2d 6.3");
-            enqueueCommand("ban " + nick + " 2d 6.3");
+            enqueueWithOptionalPort("6.3" + sourceTag, nick, "ban " + nick + " 2d 6.3", targetPort);
             return true;
         }
 
         if (PROMO_MC_SERVER_75.matcher(text).find()) {
-            info("7.5 (пиар сервера)" + sourceTag + ": §e" + nick + " §7→ §c/ban " + nick + " 7.5");
-            enqueueCommand("ban " + nick + " 7.5");
+            enqueueWithOptionalPort("7.5 (пиар сервера)" + sourceTag, nick, "ban " + nick + " 7.5", targetPort);
             return true;
         }
 
         if (PROMO_TG_DC_74.matcher(text).find()) {
-            info("7.4 (пиар ТГК/ДС)" + sourceTag + ": §e" + nick + " §7→ §c/ban " + nick + " 7d 7.4");
-            enqueueCommand("ban " + nick + " 7d 7.4");
+            enqueueWithOptionalPort("7.4 (пиар ТГК/ДС)" + sourceTag, nick, "ban " + nick + " 7d 7.4", targetPort);
             return true;
         }
 
         if (SERVER_INSULT_77.matcher(text).find()) {
-            info("7.7 (оск. сервера)" + sourceTag + ": §e" + nick + " §7→ §c/ban " + nick + " 7d 7.7");
-            enqueueCommand("ban " + nick + " 7d 7.7");
+            enqueueWithOptionalPort("7.7 (оск. сервера)" + sourceTag, nick, "ban " + nick + " 7d 7.7", targetPort);
             return true;
         }
 
         if (INSULT_HUMILIATION_THREAT_61.matcher(text).find()) {
-            info("6.1 (оск./унижение/угроза)" + sourceTag + ": §e" + nick + " §7→ §c/mute " + nick + " 2h 6.1");
-            enqueueCommand("mute " + nick + " 2h 6.1");
+            enqueueWithOptionalPort("6.1 (оск./унижение/угроза)" + sourceTag, nick, "mute " + nick + " 2h 6.1", targetPort);
             return true;
         }
 
         return false;
+    }
+
+    private void enqueueWithOptionalPort(String label, String nick, String cmd, String targetPort) {
+        String fullCmd = (targetPort != null && !targetPort.isEmpty()) ? cmd + " " + targetPort : cmd;
+        info(label + ": §e" + nick + " §7→ §c/" + fullCmd);
+        enqueueCommand(fullCmd);
     }
 
     private static String extractNickFromClipboard(String cleanClip) {
@@ -893,5 +915,5 @@ public class AutoModerClient implements ClientModInitializer {
 
     private record PendingRealname(String fakeNick, String messageText, long createdMs) {}
 
-    private record PendingDonatorPunish(String donatorNick, DonatorActionType actionType, long deadlineMs) {}
+    private record PendingDonatorPunish(String donatorNick, DonatorActionType actionType, long deadlineMs, String targetPort) {}
 }
