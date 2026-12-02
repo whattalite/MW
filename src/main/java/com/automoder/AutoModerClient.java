@@ -103,9 +103,9 @@ public class AutoModerClient implements ClientModInitializer {
 
         static DonatorActionType fromRussianVerb(String verb) {
             String v = verb.toLowerCase(Locale.ROOT);
-            if (v.startsWith("забанен")) return BAN;
-            if (v.startsWith("замучен")) return MUTE;
-            if (v.startsWith("кикнут")) return KICK;
+            if (v.startsWith("забанен") || v.startsWith("забанил")) return BAN;
+            if (v.startsWith("замучен") || v.startsWith("замутил")) return MUTE;
+            if (v.startsWith("кикнут") || v.startsWith("кикнул")) return KICK;
             return WARN;
         }
     }
@@ -116,15 +116,28 @@ public class AutoModerClient implements ClientModInitializer {
             Pattern.CASE_INSENSITIVE
     );
 
-    // 1-я строка: наказание (если выдал не модератор/хелпер/админ — действует дальше)
+    // 1-я строка из чата: "<Ник> был забанен/замучен/кикнут/предупрежден <Должность> <Ник>"
     private static final Pattern PUNISH_HEADER_PATTERN = Pattern.compile(
-            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*[A-Za-z0-9_]{3,20}\\s+был\\s+(забанен|замучен|кикнут|предупрежд[её]н)\\s+([А-Яа-яЁёA-Za-z]+)\\s+([A-Za-z0-9_]{3,20})",
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*[A-Za-z0-9_]{3,20}\\s+(?:был\\s+)?(забанен|замучен|кикнут|предупрежд[её]н)\\s+([А-Яа-яЁёA-Za-z]+)\\s+([A-Za-z0-9_]{3,20})",
             Pattern.CASE_INSENSITIVE
     );
 
-    // 2-я строка: причина наказания
+    // Строка из /kicklist (и других списков):
+    // 1) "Target кикнут игроком Issuer ..." / "Target был кикнут (Роль) Issuer ..."
+    private static final Pattern KICKLIST_PASSIVE_PATTERN = Pattern.compile(
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:#\\d+\\s*)?(?:Игрок\\s+)?[A-Za-z0-9_]{3,20}\\s+(?:был\\s+)?кикнут\\s+(?:([А-Яа-яЁёA-Za-z]+)\\s+)?([A-Za-z0-9_]{3,20})",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    // 2) "(Роль) Issuer кикнул (игрока) Target ..."
+    private static final Pattern KICKLIST_ACTIVE_PATTERN = Pattern.compile(
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:#\\d+\\s*)?(?:\\[[^\\]]+\\]\\s*)?(?:([А-Яа-яЁёA-Za-z]+)\\s+)?([A-Za-z0-9_]{3,20})\\s+кикнул\\s+(?:игрока\\s+)?[A-Za-z0-9_]{3,20}",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    // Причина наказания (из 2-й строки чата или из /kicklist)
     private static final Pattern DONATOR_REASON_PATTERN = Pattern.compile(
-            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*Причина:\\s*(.+?)(?=\\s*(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*Время:|$)",
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*Причина:\\s*(.+?)(?=\\s*(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*(?:Время|Дата|Истекает|Сервер):|\\)|\\]|$)",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL
     );
 
@@ -219,6 +232,13 @@ public class AutoModerClient implements ClientModInitializer {
         return menuKey != null ? menuKey.getBoundKeyLocalizedText().getString() : "RShift";
     }
 
+    static String getDiscordNick() {
+        if (config.discordNick == null || config.discordNick.isBlank()) {
+            return "yostaaa";
+        }
+        return config.discordNick.trim();
+    }
+
     @Override
     public void onInitializeClient() {
         loadConfig();
@@ -265,12 +285,13 @@ public class AutoModerClient implements ClientModInitializer {
                             return 0;
                         }
 
+                        String ds = getDiscordNick();
                         enqueueCommandWithDelay("tpohere " + targetNick, 2000);
                         enqueueChatMessage(
-                                targetNick + " Приветствую, необходимо добавиться в дискорд для проведения проверки на запрещённые модификаторы, юз: yostaaa | У вас есть 5 минут чтобы оставить заявку | В Случае ОТКАЗА/ИГНОРИРОВАНИЯ просьбы пройти на проверку = моментальная блокировка"
+                                targetNick + " Приветствую, необходимо добавиться в дискорд для проведения проверки на запрещённые модификаторы, юз: " + ds + " | У вас есть 5 минут чтобы оставить заявку | В Случае ОТКАЗА/ИГНОРИРОВАНИЯ просьбы пройти на проверку = моментальная блокировка"
                         );
 
-                        info("Вызов на проверку §e" + targetNick + "§7 отправлен (/tpohere + сообщение в чат).");
+                        info("Вызов на проверку §e" + targetNick + "§7 отправлен (ДС: §b" + ds + "§7).");
                         return 1;
                     })
             );
@@ -297,6 +318,16 @@ public class AutoModerClient implements ClientModInitializer {
                                         });
                                         return 1;
                                     })))
+                    .then(ClientCommandManager.literal("ds")
+                            .then(ClientCommandManager.argument("discord", StringArgumentType.greedyString())
+                                    .executes(ctx -> {
+                                        String ds = StringArgumentType.getString(ctx, "discord").trim();
+                                        if (ds.isEmpty()) return 0;
+                                        config.discordNick = ds;
+                                        saveConfig();
+                                        info("§aДискорд для /ww обновлён: §b" + ds);
+                                        return 1;
+                                    })))
                     .then(ClientCommandManager.literal("toggle")
                             .executes(ctx -> {
                                 if (!DatabaseManager.isAuthorized()) {
@@ -312,6 +343,7 @@ public class AutoModerClient implements ClientModInitializer {
                             .executes(ctx -> {
                                 info("Доступ: §e" + DatabaseManager.getState().label
                                         + " §7| Работа: " + (config.enabled ? "§aВКЛ" : "§cВЫКЛ")
+                                        + " §7| ДС: §b" + getDiscordNick()
                                         + " §7| Ожидание 2-й строки: " + (config.waitForReason ? "§aВКЛ (" + config.waitSeconds + "с)" : "§cВЫКЛ"));
                                 return 1;
                             }))
@@ -516,38 +548,31 @@ public class AutoModerClient implements ClientModInitializer {
             if (reasonOnlyM.find() && !headerCheckM.find()) {
                 PendingDonatorPunish p = pendingDonatorPunish;
                 pendingDonatorPunish = null;
-                String reason = reasonOnlyM.group(1).replace("»", "").trim();
+                String reason = cleanReasonText(reasonOnlyM.group(1));
                 evaluateDonatorReasonAndPunish(p.donatorNick, p.actionType, reason);
                 return;
             }
         }
 
-        // 2. Копирование наказания ("забанен", "замучен", "кикнут", "предупрежден")
+        // 2. Копирование наказания из чата ("забанен", "замучен", "кикнут", "предупрежден")
         Matcher headerM = PUNISH_HEADER_PATTERN.matcher(normalized);
         if (headerM.find()) {
             DonatorActionType actionType = DonatorActionType.fromRussianVerb(headerM.group(1));
             String issuerRole = headerM.group(2).toLowerCase(Locale.ROOT);
             String issuerNick = headerM.group(3).trim();
 
-            // Если наказание выдал модератор / хелпер / админ или игрок из списка персонала — пропускаем
-            if (issuerRole.startsWith("модер")
-                    || issuerRole.startsWith("хелпер")
-                    || issuerRole.startsWith("админ")
-                    || issuerRole.startsWith("куратор")
-                    || isHelper(issuerNick)) {
+            if (isStaffRole(issuerRole) || isHelper(issuerNick)) {
                 return;
             }
 
-            // Если в буфере сразу есть "Причина:" (скопированы обе строки)
             Matcher inlineReasonM = DONATOR_REASON_PATTERN.matcher(normalized);
             if (inlineReasonM.find()) {
                 pendingDonatorPunish = null;
-                String reason = inlineReasonM.group(1).replace("»", "").trim();
+                String reason = cleanReasonText(inlineReasonM.group(1));
                 evaluateDonatorReasonAndPunish(issuerNick, actionType, reason);
                 return;
             }
 
-            // Скопирована только 1-я строка
             if (!config.waitForReason) {
                 pendingDonatorPunish = null;
                 issueDonatorPunishment(issuerNick, actionType, "мгновенная выдача");
@@ -559,7 +584,12 @@ public class AutoModerClient implements ClientModInitializer {
             return;
         }
 
-        // 3. Обычные сообщения игроков в чате (6.1 / 6.3 / 7.4 / 7.5 / 7.7 + /realname)
+        // 3. Строка из /kicklist (5.14) — однострочная запись о кике
+        if (tryHandleKicklistLine(normalized)) {
+            return;
+        }
+
+        // 4. Обычные сообщения игроков в чате (6.1 / 6.3 / 7.4 / 7.5 / 7.7 + /realname)
         String firstLine = text.split("\\r?\\n")[0].trim();
         Matcher chatMatcher = CHAT_MSG_PATTERN.matcher(firstLine);
         if (chatMatcher.find()) {
@@ -578,6 +608,76 @@ public class AutoModerClient implements ClientModInitializer {
                 processChatViolation(rawNick, msgContent);
             }
         }
+    }
+
+    private boolean tryHandleKicklistLine(String normalized) {
+        String lower = normalized.toLowerCase(Locale.ROOT);
+        if (!lower.contains("кикнут") && !lower.contains("кикнул")) {
+            return false;
+        }
+
+        String issuerRole = "";
+        String issuerNick = null;
+        int matchEnd = 0;
+
+        Matcher passiveM = KICKLIST_PASSIVE_PATTERN.matcher(normalized);
+        if (passiveM.find()) {
+            issuerRole = passiveM.group(1) != null ? passiveM.group(1).toLowerCase(Locale.ROOT) : "";
+            issuerNick = passiveM.group(2).trim();
+            matchEnd = passiveM.end();
+        } else {
+            Matcher activeM = KICKLIST_ACTIVE_PATTERN.matcher(normalized);
+            if (activeM.find()) {
+                issuerRole = activeM.group(1) != null ? activeM.group(1).toLowerCase(Locale.ROOT) : "";
+                issuerNick = activeM.group(2).trim();
+                matchEnd = activeM.end();
+            }
+        }
+
+        if (issuerNick == null || issuerNick.isEmpty()) {
+            return false;
+        }
+
+        if (isStaffRole(issuerRole) || isHelper(issuerNick)) {
+            return true;
+        }
+
+        pendingDonatorPunish = null;
+
+        // Ищем причину в этой же строке (после "Причина:" или после разделителей | / — / - / ())
+        Matcher reasonM = DONATOR_REASON_PATTERN.matcher(normalized);
+        if (reasonM.find()) {
+            String reason = cleanReasonText(reasonM.group(1));
+            evaluateDonatorReasonAndPunish(issuerNick, DonatorActionType.KICK, reason);
+            return true;
+        }
+
+        String tail = normalized.substring(matchEnd)
+                .replaceFirst("^[\\s|\\-–—:()\\[\\]]+", "")
+                .replaceFirst("[)\\]]+$", "")
+                .trim();
+
+        if (!tail.isEmpty() && !tail.toLowerCase(Locale.ROOT).startsWith("время") && !tail.toLowerCase(Locale.ROOT).startsWith("дата")) {
+            evaluateDonatorReasonAndPunish(issuerNick, DonatorActionType.KICK, cleanReasonText(tail));
+        } else {
+            issueDonatorPunishment(issuerNick, DonatorActionType.KICK, "из /kicklist (без причины)");
+        }
+        return true;
+    }
+
+    private static String cleanReasonText(String rawReason) {
+        return rawReason
+                .replace("»", "")
+                .replaceFirst("^[\\s:()\\[\\]]+", "")
+                .replaceFirst("[)\\]]+$", "")
+                .trim();
+    }
+
+    private static boolean isStaffRole(String roleLower) {
+        return roleLower.startsWith("модер")
+                || roleLower.startsWith("хелпер")
+                || roleLower.startsWith("админ")
+                || roleLower.startsWith("куратор");
     }
 
     private void evaluateDonatorReasonAndPunish(String donatorNick, DonatorActionType actionType, String reason) {
@@ -747,6 +847,7 @@ public class AutoModerClient implements ClientModInitializer {
                 config = GSON.fromJson(Files.readString(CONFIG_PATH), ModConfig.class);
                 if (config == null) config = new ModConfig();
                 if (config.myNick == null) config.myNick = "";
+                if (config.discordNick == null || config.discordNick.isBlank()) config.discordNick = "yostaaa";
                 if (config.waitSeconds < 1 || config.waitSeconds > 15) {
                     config.waitSeconds = 3;
                 }
@@ -769,6 +870,7 @@ public class AutoModerClient implements ClientModInitializer {
     static class ModConfig {
         boolean enabled = true;
         String myNick = "";
+        String discordNick = "yostaaa";
         boolean waitForReason = true;
         int waitSeconds = 3;
     }
