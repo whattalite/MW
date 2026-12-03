@@ -200,7 +200,7 @@ public class AutoModerClient implements ClientModInitializer {
     );
 
     private static final Pattern IPHIST_ENTRY_PATTERN = Pattern.compile(
-            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?-\\s*\\[\\d{2}\\.\\d{2}\\.\\d{4}\\]\\s*([" + NICK_CHARS + "]{3,20})\\s+((?:\\d{1,3}\\.){3}\\d{1,3})\\b",
+            "(?<![A-Za-zА-Яа-яЁё0-9_])([" + NICK_CHARS + "]{3,20})[:\\s]+((?:\\d{1,3}\\.){3}\\d{1,3})\\b",
             Pattern.CASE_INSENSITIVE
     );
 
