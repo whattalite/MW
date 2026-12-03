@@ -350,14 +350,14 @@ public class AutoModerClient implements ClientModInitializer {
                 "key.automoder.toggle",
                 InputUtil.Type.KEYSYM,
                 GLFW.GLFW_KEY_F8,
-                "category.automoder.general"
+                KeyBinding.Category.MISC
         ));
 
         menuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.automoder.menu",
                 InputUtil.Type.KEYSYM,
                 GLFW.GLFW_KEY_RIGHT_SHIFT,
-                "category.automoder.general"
+                KeyBinding.Category.MISC
         ));
 
         registerCommands();
@@ -658,8 +658,8 @@ public class AutoModerClient implements ClientModInitializer {
         if (client.getNetworkHandler() != null) {
             for (PlayerListEntry entry : client.getNetworkHandler().getPlayerList()) {
                 if (entry.getProfile() != null
-                        && entry.getProfile().getName() != null
-                        && entry.getProfile().getName().equalsIgnoreCase(session.targetNick)) {
+                        && entry.getProfile().name() != null
+                        && entry.getProfile().name().equalsIgnoreCase(session.targetNick)) {
                     onlineNow = true;
                     break;
                 }
