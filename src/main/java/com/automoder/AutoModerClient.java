@@ -128,37 +128,42 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     private enum Pipeline53Stage {
-        WAITING_IPHIST,
-        WAITING_HIST
+        TARGET_IPHIST,
+        BANNED_IPHIST,
+        BANNED_HIST
     }
 
     private static class Auto53Pipeline {
         final String targetNick;
-        final List<String> bannedAccounts;
-        final List<String> ipCheckQueue;
-        final Map<String, String> resolvedIps = new LinkedHashMap<>();
-        final List<String> histCheckQueue;
+        final List<String> allBannedCandidates;
+
+        // IP, собранные у онлайн-игрока (в порядке появления, первый = основной)
+        final List<String> targetIps = new ArrayList<>();
+        // Карта: IP онлайн-игрока -> список забаненных твинков, у которых найден этот IP
+        final Map<String, List<String>> ipToMatchedBanned = new LinkedHashMap<>();
+        final Set<String> rejectedFor53Hist = new HashSet<>();
+
+        String selectedCommonIp = null;
+        final List<String> histCheckQueue = new ArrayList<>();
         final Set<String> confirmed53Accounts = new HashSet<>();
 
-        Pipeline53Stage stage = Pipeline53Stage.WAITING_IPHIST;
-        int currentIndex = 0;
+        Pipeline53Stage stage = Pipeline53Stage.TARGET_IPHIST;
+        int candidateIndex = 0;
+        int histIndex = 0;
+        boolean receivedDataForCurrent = false;
         long stepDeadlineMs = 0;
 
-        Auto53Pipeline(String targetNick, List<String> threeBanned) {
+        Auto53Pipeline(String targetNick, List<String> allBanned) {
             this.targetNick = targetNick;
-            this.bannedAccounts = List.copyOf(threeBanned);
-            this.ipCheckQueue = new ArrayList<>();
-            this.ipCheckQueue.add(targetNick);
-            this.ipCheckQueue.addAll(threeBanned);
-            this.histCheckQueue = new ArrayList<>(threeBanned);
+            this.allBannedCandidates = List.copyOf(allBanned);
         }
 
         String currentNick() {
-            if (stage == Pipeline53Stage.WAITING_IPHIST) {
-                return currentIndex < ipCheckQueue.size() ? ipCheckQueue.get(currentIndex) : null;
-            } else {
-                return currentIndex < histCheckQueue.size() ? histCheckQueue.get(currentIndex) : null;
-            }
+            return switch (stage) {
+                case TARGET_IPHIST -> targetNick;
+                case BANNED_IPHIST -> candidateIndex < allBannedCandidates.size() ? allBannedCandidates.get(candidateIndex) : null;
+                case BANNED_HIST -> histIndex < histCheckQueue.size() ? histCheckQueue.get(histIndex) : null;
+            };
         }
     }
 
@@ -186,6 +191,16 @@ public class AutoModerClient implements ClientModInitializer {
 
     private static final Pattern ALTS_SCAN_PATTERN = Pattern.compile(
             "Сканируем\\s+игрока\\s+([" + NICK_CHARS + "]{3,20})",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern IPHIST_HEADER_PATTERN = Pattern.compile(
+            "История\\s+входов\\s+для\\s+игрока\\s+([" + NICK_CHARS + "]{3,20})",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern IPHIST_ENTRY_PATTERN = Pattern.compile(
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?-\\s*\\[\\d{2}\\.\\d{2}\\.\\d{4}\\]\\s*([" + NICK_CHARS + "]{3,20})\\s+((?:\\d{1,3}\\.){3}\\d{1,3})\\b",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -618,7 +633,7 @@ public class AutoModerClient implements ClientModInitializer {
             }
 
             if (active53Pipeline != null && now >= active53Pipeline.stepDeadlineMs) {
-                handle53PipelineTimeout();
+                handle53PipelineStepFinished();
             }
 
             if (!config.enabled) return;
@@ -725,7 +740,7 @@ public class AutoModerClient implements ClientModInitializer {
             }
 
             if (active53Pipeline != null) {
-                if (handle53PipelineChatLine(raw)) {
+                if (handle53PipelineChatLine(raw, now)) {
                     return;
                 }
             }
@@ -832,102 +847,166 @@ public class AutoModerClient implements ClientModInitializer {
             return;
         }
 
-        List<String> threeBanned = new ArrayList<>(lastScannedBannedNicks.subList(0, 3));
-        active53Pipeline = new Auto53Pipeline(target, threeBanned);
+        active53Pipeline = new Auto53Pipeline(target, lastScannedBannedNicks);
         info("§e[Авто 5.3] §7У §e" + target + " §7найдено §c" + lastScannedBannedNicks.size()
-                + " §7забан. твинков. Проверяю IP через §b/iphist§7...");
+                + " §7забан. твинков. Проверяю IP онлайн-аккаунта §b/iphist " + target + "§7...");
         startCurrent53Step();
     }
 
     private void startCurrent53Step() {
-        if (active53Pipeline == null) return;
-        String nick = active53Pipeline.currentNick();
+        Auto53Pipeline pipe = active53Pipeline;
+        if (pipe == null) return;
+
+        String nick = pipe.currentNick();
         if (nick == null) {
             active53Pipeline = null;
             return;
         }
 
-        active53Pipeline.stepDeadlineMs = System.currentTimeMillis() + 3000L;
-        if (active53Pipeline.stage == Pipeline53Stage.WAITING_IPHIST) {
+        pipe.receivedDataForCurrent = false;
+        pipe.stepDeadlineMs = System.currentTimeMillis() + 2600L;
+
+        if (pipe.stage == Pipeline53Stage.TARGET_IPHIST || pipe.stage == Pipeline53Stage.BANNED_IPHIST) {
             enqueueCommand("iphist " + nick);
         } else {
             enqueueCommand("hist " + nick);
         }
     }
 
-    private boolean handle53PipelineChatLine(String raw) {
+    private boolean handle53PipelineChatLine(String raw, long now) {
         Auto53Pipeline pipe = active53Pipeline;
         if (pipe == null) return false;
-        String currentNick = pipe.currentNick();
-        if (currentNick == null) return false;
 
-        if (pipe.stage == Pipeline53Stage.WAITING_IPHIST) {
-            Matcher ipM = IPV4_PATTERN.matcher(raw);
-            if (ipM.find()) {
-                String ip = ipM.group(1);
-                pipe.resolvedIps.put(currentNick, ip);
-                pipe.currentIndex++;
+        String expectedNick = pipe.currentNick();
+        if (expectedNick == null) return false;
 
-                if (pipe.currentIndex < pipe.ipCheckQueue.size()) {
-                    startCurrent53Step();
-                } else {
-                    verifyCollectedIpsAndProceed(pipe);
+        if (pipe.stage == Pipeline53Stage.TARGET_IPHIST || pipe.stage == Pipeline53Stage.BANNED_IPHIST) {
+            Matcher headerM = IPHIST_HEADER_PATTERN.matcher(raw);
+            if (headerM.find()) {
+                if (headerM.group(1).equalsIgnoreCase(expectedNick)) {
+                    pipe.receivedDataForCurrent = true;
+                    pipe.stepDeadlineMs = now + 650L;
                 }
                 return true;
             }
-        } else if (pipe.stage == Pipeline53Stage.WAITING_HIST) {
+
+            Matcher entryM = IPHIST_ENTRY_PATTERN.matcher(raw);
+            if (entryM.find()) {
+                String entryNick = entryM.group(1);
+                String ip = entryM.group(2);
+                if (!entryNick.equalsIgnoreCase(expectedNick)) {
+                    return true;
+                }
+
+                pipe.receivedDataForCurrent = true;
+                pipe.stepDeadlineMs = now + 650L;
+
+                if (pipe.stage == Pipeline53Stage.TARGET_IPHIST) {
+                    if (!pipe.targetIps.contains(ip)) {
+                        pipe.targetIps.add(ip);
+                        pipe.ipToMatchedBanned.putIfAbsent(ip, new ArrayList<>());
+                    }
+                } else {
+                    if (pipe.targetIps.contains(ip)) {
+                        List<String> matchedList = pipe.ipToMatchedBanned.computeIfAbsent(ip, k -> new ArrayList<>());
+                        if (!containsIgnoreCase(matchedList, expectedNick)) {
+                            matchedList.add(expectedNick);
+                        }
+
+                        if (matchedList.size() >= 3) {
+                            pipe.selectedCommonIp = ip;
+                            pipe.histCheckQueue.clear();
+                            pipe.histCheckQueue.addAll(matchedList.subList(0, 3));
+                            pipe.confirmed53Accounts.clear();
+                            pipe.stage = Pipeline53Stage.BANNED_HIST;
+                            pipe.histIndex = 0;
+                            info("§a[Авто 5.3] §7IP §b" + ip + " §7онлайн-игрока совпал с 3 твинками (§e"
+                                    + String.join(", ", pipe.histCheckQueue) + "§7). Проверяю §b/hist§7...");
+                            startCurrent53Step();
+                        }
+                    }
+                }
+                return true;
+            }
+        } else if (pipe.stage == Pipeline53Stage.BANNED_HIST) {
             String lower = raw.toLowerCase(Locale.ROOT);
+            if (lower.contains("история наказаний") || lower.contains("наказания игрока")) {
+                if (lower.contains(expectedNick.toLowerCase(Locale.ROOT))) {
+                    pipe.receivedDataForCurrent = true;
+                    pipe.stepDeadlineMs = now + 650L;
+                }
+                return true;
+            }
+
             boolean isOtherPunishment = lower.contains("замучен") || lower.contains("мутил")
                     || lower.contains("кикнут") || lower.contains("предупрежд");
             if (!isOtherPunishment && RULE_53_PATTERN.matcher(raw).find()) {
-                pipe.confirmed53Accounts.add(currentNick);
-                pipe.currentIndex++;
-
-                if (pipe.currentIndex < pipe.histCheckQueue.size()) {
-                    startCurrent53Step();
-                } else {
-                    finalize53Check(pipe);
+                if (lower.contains(expectedNick.toLowerCase(Locale.ROOT)) || pipe.receivedDataForCurrent) {
+                    pipe.confirmed53Accounts.add(expectedNick);
+                    pipe.histIndex++;
+                    if (pipe.histIndex < pipe.histCheckQueue.size()) {
+                        startCurrent53Step();
+                    } else {
+                        finalize53Check(pipe);
+                    }
+                    return true;
                 }
-                return true;
             }
         }
         return false;
     }
 
-    private void handle53PipelineTimeout() {
+    private void handle53PipelineStepFinished() {
         Auto53Pipeline pipe = active53Pipeline;
         if (pipe == null) return;
-        String currentNick = pipe.currentNick();
 
-        if (pipe.stage == Pipeline53Stage.WAITING_IPHIST) {
-            info("§7[Авто 5.3] Не удалось получить IP для §e" + currentNick + " §7— проверка отменена.");
-            active53Pipeline = null;
-        } else if (pipe.stage == Pipeline53Stage.WAITING_HIST) {
-            info("§7[Авто 5.3] У §e" + currentNick + " §7не найден бан по §c5.3 §7— выдача отменена.");
-            active53Pipeline = null;
-        }
-    }
-
-    private void verifyCollectedIpsAndProceed(Auto53Pipeline pipe) {
-        if (pipe.resolvedIps.size() < 4) {
-            active53Pipeline = null;
-            return;
-        }
-
-        List<String> ips = new ArrayList<>(pipe.resolvedIps.values());
-        String baseIp = ips.get(0);
-        for (int i = 1; i < ips.size(); i++) {
-            if (!baseIp.equals(ips.get(i))) {
-                info("§7[Авто 5.3] IP у 4 аккаунтов для §e" + pipe.targetNick + " §7не совпадают — выдача отменена.");
+        if (pipe.stage == Pipeline53Stage.TARGET_IPHIST) {
+            if (pipe.targetIps.isEmpty()) {
+                info("§7[Авто 5.3] Не удалось получить IP онлайн-игрока §e" + pipe.targetNick + " §7— проверка отменена.");
                 active53Pipeline = null;
                 return;
             }
+            String primaryIp = pipe.targetIps.get(0);
+            info("§7[Авто 5.3] Основной IP §e" + pipe.targetNick + "§7: §b" + primaryIp
+                    + " §7(всего IP: " + pipe.targetIps.size() + "). Сверяю с забаненными аккаунтами...");
+            pipe.stage = Pipeline53Stage.BANNED_IPHIST;
+            pipe.candidateIndex = 0;
+            startCurrent53Step();
+            return;
         }
 
-        info("§a[Авто 5.3] §7IP §b" + baseIp + " §7совпал у всех 4 аккаунтов. Проверяю §b/hist§7...");
-        pipe.stage = Pipeline53Stage.WAITING_HIST;
-        pipe.currentIndex = 0;
-        startCurrent53Step();
+        if (pipe.stage == Pipeline53Stage.BANNED_IPHIST) {
+            pipe.candidateIndex++;
+            if (pipe.candidateIndex < pipe.allBannedCandidates.size()) {
+                startCurrent53Step();
+            } else {
+                info("§7[Авто 5.3] Проверены все твинки §e" + pipe.targetNick + " §7— не набралось 3 забаненных с тем же IP.");
+                active53Pipeline = null;
+            }
+            return;
+        }
+
+        if (pipe.stage == Pipeline53Stage.BANNED_HIST) {
+            String failedNick = pipe.currentNick();
+            if (failedNick != null) {
+                pipe.rejectedFor53Hist.add(failedNick.toLowerCase(Locale.ROOT));
+                if (pipe.selectedCommonIp != null && pipe.ipToMatchedBanned.containsKey(pipe.selectedCommonIp)) {
+                    pipe.ipToMatchedBanned.get(pipe.selectedCommonIp)
+                            .removeIf(n -> n.equalsIgnoreCase(failedNick));
+                }
+            }
+
+            // Если остались ещё не проверенные забаненные твинки — ищем замену с тем же IP
+            if (pipe.candidateIndex + 1 < pipe.allBannedCandidates.size()) {
+                info("§7[Авто 5.3] У §e" + failedNick + " §7нет 5.3 в /hist — ищу следующий твинк с тем же IP...");
+                pipe.stage = Pipeline53Stage.BANNED_IPHIST;
+                pipe.candidateIndex++;
+                startCurrent53Step();
+            } else {
+                info("§7[Авто 5.3] У §e" + failedNick + " §7не найден бан по §c5.3 §7— выдача отменена.");
+                active53Pipeline = null;
+            }
+        }
     }
 
     private void finalize53Check(Auto53Pipeline pipe) {
@@ -943,7 +1022,7 @@ public class AutoModerClient implements ClientModInitializer {
 
         markBanned53(target);
         String banCmd = "ban " + target + " 5.3 server:surv";
-        info("§a[Авто 5.3] §e" + target + " §7(3/3 твинка забанены по 5.3 на одном IP) → §c/" + banCmd);
+        info("§a[Авто 5.3] §e" + target + " §7(IP §b" + pipe.selectedCommonIp + "§7 совпал с 3 твинками по 5.3) → §c/" + banCmd);
         recordActionLog(target, "5.3 (Авто)", "/" + banCmd);
         enqueueCommand(banCmd);
     }
