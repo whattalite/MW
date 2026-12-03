@@ -697,52 +697,91 @@ public class AutoModerClient implements ClientModInitializer {
         }
     }
 
+    private static java.lang.reflect.Field cachedChatMessagesField = null;
+    private static boolean chatFieldSearched = false;
+
     private void checkCompactChatHudSpam(MinecraftClient client, long now) {
         if (!config.enabled || client.inGameHud == null || client.inGameHud.getChatHud() == null) {
             return;
         }
-        var visible = client.inGameHud.getChatHud().getVisibleMessages();
-        if (visible.isEmpty()) return;
+        var chatHud = client.inGameHud.getChatHud();
 
-        int linesToScan = Math.min(5, visible.size());
-        for (int i = 0; i < linesToScan; i++) {
-            StringBuilder sb = new StringBuilder();
-            visible.get(i).content().accept((index, style, codePoint) -> {
-                sb.appendCodePoint(codePoint);
-                return true;
-            });
-
-            String line = stripColors(sb.toString()).trim();
-            if (!COMPACT_CHAT_SPAM_COUNT.matcher(line).find()) {
-                continue;
-            }
-
-            Matcher chatM = CHAT_MSG_PATTERN.matcher(line);
-            if (chatM.find()) {
-                String sender = chatM.group(1).replace("~", "");
-                String rawContent = chatM.group(2).trim();
-                String cleanContent = rawContent.replaceAll("\\s*\\(x\\d+\\)\\s*$", "").trim();
-
-                if (SYSTEM_ANNOUNCERS.contains(sender.toLowerCase(Locale.ROOT))
-                        || DatabaseManager.isHelper(sender)
-                        || sender.equalsIgnoreCase(config.myNick)) {
-                    continue;
-                }
-
-                if (isSpam71Violation(sender, cleanContent, now, true)) {
-                    String snippet = cleanContent.length() > 42 ? cleanContent.substring(0, 41) + "…" : cleanContent;
-                    chatViolationLogs.add(new ChatViolationEntry(
-                            LocalTime.now().format(TIME_FMT),
-                            sender,
-                            "7.1",
-                            snippet,
-                            "mute " + sender + " 30m 7.1"
-                    ));
-                    if (chatViolationLogs.size() > 100) {
-                        chatViolationLogs.remove(0);
+        try {
+            if (!chatFieldSearched) {
+                chatFieldSearched = true;
+                for (java.lang.reflect.Field f : chatHud.getClass().getDeclaredFields()) {
+                    if (List.class.isAssignableFrom(f.getType())) {
+                        f.setAccessible(true);
+                        Object val = f.get(chatHud);
+                        if (val instanceof List<?> list && !list.isEmpty()) {
+                            Object first = list.get(0);
+                            if (first instanceof net.minecraft.client.gui.hud.ChatHudLine.Visible
+                                    || first instanceof net.minecraft.client.gui.hud.ChatHudLine) {
+                                cachedChatMessagesField = f;
+                                break;
+                            }
+                        } else if (cachedChatMessagesField == null) {
+                            // Берём последний List<?> в ChatHud (в 1.21 это visibleMessages)
+                            cachedChatMessagesField = f;
+                        }
                     }
                 }
             }
+
+            if (cachedChatMessagesField == null) return;
+            Object rawList = cachedChatMessagesField.get(chatHud);
+            if (!(rawList instanceof List<?> visible) || visible.isEmpty()) return;
+
+            int linesToScan = Math.min(5, visible.size());
+            for (int i = 0; i < linesToScan; i++) {
+                Object entry = visible.get(i);
+                String rawLineText = null;
+
+                if (entry instanceof net.minecraft.client.gui.hud.ChatHudLine.Visible vis) {
+                    StringBuilder sb = new StringBuilder();
+                    vis.content().accept((index, style, codePoint) -> {
+                        sb.appendCodePoint(codePoint);
+                        return true;
+                    });
+                    rawLineText = sb.toString();
+                } else if (entry instanceof net.minecraft.client.gui.hud.ChatHudLine lineObj) {
+                    rawLineText = lineObj.content().getString();
+                }
+
+                if (rawLineText == null) continue;
+                String line = stripColors(rawLineText).trim();
+                if (!COMPACT_CHAT_SPAM_COUNT.matcher(line).find()) {
+                    continue;
+                }
+
+                Matcher chatM = CHAT_MSG_PATTERN.matcher(line);
+                if (chatM.find()) {
+                    String sender = chatM.group(1).replace("~", "");
+                    String rawContent = chatM.group(2).trim();
+                    String cleanContent = rawContent.replaceAll("\\s*\\(x\\d+\\)\\s*$", "").trim();
+
+                    if (SYSTEM_ANNOUNCERS.contains(sender.toLowerCase(Locale.ROOT))
+                            || DatabaseManager.isHelper(sender)
+                            || sender.equalsIgnoreCase(config.myNick)) {
+                        continue;
+                    }
+
+                    if (isSpam71Violation(sender, cleanContent, now, true)) {
+                        String snippet = cleanContent.length() > 42 ? cleanContent.substring(0, 41) + "…" : cleanContent;
+                        chatViolationLogs.add(new ChatViolationEntry(
+                                LocalTime.now().format(TIME_FMT),
+                                sender,
+                                "7.1",
+                                snippet,
+                                "mute " + sender + " 30m 7.1"
+                        ));
+                        if (chatViolationLogs.size() > 100) {
+                            chatViolationLogs.remove(0);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -1107,6 +1146,13 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     private void handleClipboardText(String text) {
+        String lowerTrimmed = text.trim().toLowerCase(Locale.ROOT);
+        if (lowerTrimmed.startsWith("http://")
+                || lowerTrimmed.startsWith("https://")
+                || lowerTrimmed.startsWith("www.")) {
+            return;
+        }
+
         long now = System.currentTimeMillis();
 
         Matcher altsMatcher = ALTS_SCAN_PATTERN.matcher(text);
@@ -1193,7 +1239,9 @@ public class AutoModerClient implements ClientModInitializer {
             String msgContent = chatMatcher.group(2).trim();
             String cleanSender = rawNick.replace("~", "");
 
-            if (SYSTEM_ANNOUNCERS.contains(cleanSender.toLowerCase(Locale.ROOT)) || DatabaseManager.isHelper(cleanSender)) {
+            if (SYSTEM_ANNOUNCERS.contains(cleanSender.toLowerCase(Locale.ROOT))
+                    || DatabaseManager.isHelper(cleanSender)
+                    || cleanSender.equalsIgnoreCase(config.myNick)) {
                 return;
             }
 
