@@ -65,6 +65,7 @@ public class AutoModerClient implements ClientModInitializer {
     private record Promo98Record(String normalizedText, long timestampMs, boolean wasViolation) {}
 
     private static final Map<String, Deque<TimedText>> recentChatMessages = new HashMap<>();
+    private static final Map<String, Long> triggered71WindowMs = new HashMap<>();
     private static final Map<String, Promo98Record> lastWarpClanPromo98 = new HashMap<>();
 
     private static final Set<String> SYSTEM_ANNOUNCERS = Set.of(
@@ -213,6 +214,7 @@ public class AutoModerClient implements ClientModInitializer {
 
     private static final Pattern RULE_53_PATTERN = Pattern.compile("(?<![\\d.])5\\.3(?![\\d.])");
     private static final Pattern RULE_98_PATTERN = Pattern.compile("(?<![\\d.])9\\.8(?![\\d.])");
+    private static final Pattern COMPACT_CHAT_SPAM_COUNT = Pattern.compile("\\(x([2-9]|\\d{2,})\\)\\s*$");
 
     private static final Pattern SEEN_MINUTES_PATTERN = Pattern.compile(
             "(?:(\\d+)\\s*(?:ч|час\\S*|h)\\s*)?(\\d+)\\s*(?:мин\\S*|m)\\b",
@@ -337,7 +339,7 @@ public class AutoModerClient implements ClientModInitializer {
     );
 
     private static final Pattern CHAT_MSG_PATTERN = Pattern.compile(
-            "^(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:\\[[^\\]]+\\]\\s*)*(?:[^\\s⇨»:\\[\\]]+\\s+){0,4}(~?[" + NICK_CHARS + "]{3,20})\\s*(?:⇨|»|:)\\s*(.+)$"
+            "^(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:\\[[^\\]]+\\]\\s*)*(?:[^\\s⇨»:\\[\\]]+\\s+){0,4}(~?[" + NICK_CHARS + "]{3,20})(?:\\s+#[^\\s⇨»:\\[\\]]+)?\\s*(?:⇨|»|:)\\s*(.+)$"
     );
 
     private static final Pattern REALNAME_PATTERN = Pattern.compile(
@@ -592,7 +594,7 @@ public class AutoModerClient implements ClientModInitializer {
                 }
                 config.enabled = !config.enabled;
                 saveConfig();
-                info("AutoModer: " + (config.enabled ? "§aВКЛЮЧЕН" : "§cВЫКЛЕН"));
+                info("AutoModer: " + (config.enabled ? "§aВКЛЮЧЕН" : "§cВЫКЛЮЧЕН"));
             }
 
             if (!DatabaseManager.isAuthorized()) {
@@ -614,6 +616,7 @@ public class AutoModerClient implements ClientModInitializer {
             }
 
             tickActiveCheck(client, now);
+            checkCompactChatHudSpam(client, now);
 
             if (pendingHist98 != null && now >= pendingHist98.deadlineMs) {
                 PendingHist98 p = pendingHist98;
@@ -691,6 +694,55 @@ public class AutoModerClient implements ClientModInitializer {
         if (session.playerOffline && !session.twoMinPromptTriggered && now >= session.nextSeenCheckMs) {
             session.nextSeenCheckMs = now + 30_000L;
             enqueueCommand("seen " + session.targetNick);
+        }
+    }
+
+    private void checkCompactChatHudSpam(MinecraftClient client, long now) {
+        if (!config.enabled || client.inGameHud == null || client.inGameHud.getChatHud() == null) {
+            return;
+        }
+        var visible = client.inGameHud.getChatHud().getVisibleMessages();
+        if (visible.isEmpty()) return;
+
+        int linesToScan = Math.min(5, visible.size());
+        for (int i = 0; i < linesToScan; i++) {
+            StringBuilder sb = new StringBuilder();
+            visible.get(i).content().accept((index, style, codePoint) -> {
+                sb.appendCodePoint(codePoint);
+                return true;
+            });
+
+            String line = stripColors(sb.toString()).trim();
+            if (!COMPACT_CHAT_SPAM_COUNT.matcher(line).find()) {
+                continue;
+            }
+
+            Matcher chatM = CHAT_MSG_PATTERN.matcher(line);
+            if (chatM.find()) {
+                String sender = chatM.group(1).replace("~", "");
+                String rawContent = chatM.group(2).trim();
+                String cleanContent = rawContent.replaceAll("\\s*\\(x\\d+\\)\\s*$", "").trim();
+
+                if (SYSTEM_ANNOUNCERS.contains(sender.toLowerCase(Locale.ROOT))
+                        || DatabaseManager.isHelper(sender)
+                        || sender.equalsIgnoreCase(config.myNick)) {
+                    continue;
+                }
+
+                if (isSpam71Violation(sender, cleanContent, now, true)) {
+                    String snippet = cleanContent.length() > 42 ? cleanContent.substring(0, 41) + "…" : cleanContent;
+                    chatViolationLogs.add(new ChatViolationEntry(
+                            LocalTime.now().format(TIME_FMT),
+                            sender,
+                            "7.1",
+                            snippet,
+                            "mute " + sender + " 30m 7.1"
+                    ));
+                    if (chatViolationLogs.size() > 100) {
+                        chatViolationLogs.remove(0);
+                    }
+                }
+            }
         }
     }
 
@@ -1397,42 +1449,45 @@ public class AutoModerClient implements ClientModInitializer {
         String rule = null;
         String suggestedCmd = null;
 
-        if (CHEAT_CONFESSION_51.matcher(msg).find()) {
+        boolean hasCompactSpamSuffix = COMPACT_CHAT_SPAM_COUNT.matcher(msg).find();
+        String cleanMsg = msg.replaceAll("\\s*\\(x\\d+\\)\\s*$", "").trim();
+
+        if (CHEAT_CONFESSION_51.matcher(cleanMsg).find()) {
             rule = "5.1";
             suggestedCmd = "ban " + nick + " 30d 5.1[Признание] server:surv";
-        } else if (FAMILY_INSULT_63.matcher(msg).find()) {
+        } else if (FAMILY_INSULT_63.matcher(cleanMsg).find()) {
             rule = "6.3";
             suggestedCmd = "ban " + nick + " 2d 6.3";
-        } else if (isStaffInsult(msg)) {
+        } else if (isStaffInsult(cleanMsg)) {
             rule = "6.2";
             suggestedCmd = "ban " + nick + " 5h 6.2";
-        } else if (PROMO_MC_SERVER_75.matcher(msg).find()) {
+        } else if (PROMO_MC_SERVER_75.matcher(cleanMsg).find()) {
             rule = "7.5";
             suggestedCmd = "ban " + nick + " 7.5 server:surv";
-        } else if (PROMO_TG_DC_74.matcher(msg).find()) {
+        } else if (PROMO_TG_DC_74.matcher(cleanMsg).find()) {
             rule = "7.4";
             suggestedCmd = "ban " + nick + " 2d 7.4 server:surv";
-        } else if (SERVER_INSULT_77.matcher(msg).find()) {
+        } else if (SERVER_INSULT_77.matcher(cleanMsg).find()) {
             rule = "7.7";
             suggestedCmd = "ban " + nick + " 7.7 server:surv";
-        } else if (WARP_CLAN_PROMO_98.matcher(msg).find()) {
-            if (isPromo98CooldownViolation(nick, msg, now, true)) {
+        } else if (WARP_CLAN_PROMO_98.matcher(cleanMsg).find()) {
+            if (isPromo98CooldownViolation(nick, cleanMsg, now, true)) {
                 rule = "9.8";
                 suggestedCmd = "mute " + nick + " 30m 9.8";
             }
-        } else if (BEGGING_73.matcher(msg).find()) {
+        } else if (BEGGING_73.matcher(cleanMsg).find()) {
             rule = "7.3";
             suggestedCmd = "mute " + nick + " 30m 7.3";
-        } else if (INSULT_HUMILIATION_THREAT_61.matcher(msg).find()) {
+        } else if (INSULT_HUMILIATION_THREAT_61.matcher(cleanMsg).find()) {
             rule = "6.1";
             suggestedCmd = "mute " + nick + " 2h 6.1";
-        } else if (isSpam71Violation(nick, msg, now)) {
+        } else if (isSpam71Violation(nick, cleanMsg, now, hasCompactSpamSuffix)) {
             rule = "7.1";
             suggestedCmd = "mute " + nick + " 30m 7.1";
         }
 
         if (rule != null) {
-            String snippet = msg.length() > 42 ? msg.substring(0, 41) + "…" : msg;
+            String snippet = cleanMsg.length() > 42 ? cleanMsg.substring(0, 41) + "…" : cleanMsg;
             chatViolationLogs.add(new ChatViolationEntry(LocalTime.now().format(TIME_FMT), nick, rule, snippet, suggestedCmd));
             if (chatViolationLogs.size() > 100) {
                 chatViolationLogs.remove(0);
@@ -1456,7 +1511,7 @@ public class AutoModerClient implements ClientModInitializer {
         return violation;
     }
 
-    private static boolean isSpam71Violation(String nick, String msg, long now) {
+    private static boolean isSpam71Violation(String nick, String msg, long now, boolean compactFolded) {
         String key = nick.toLowerCase(Locale.ROOT);
         String normMsg = msg.toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").trim();
         if (normMsg.isEmpty()) return false;
@@ -1468,12 +1523,29 @@ public class AutoModerClient implements ClientModInitializer {
         history.addLast(new TimedText(normMsg, now));
 
         int sameCount = 0;
+        long earliestMatchMs = now;
         for (TimedText item : history) {
             if (item.normalizedText().equals(normMsg)) {
                 sameCount++;
+                if (item.timestampMs() < earliestMatchMs) {
+                    earliestMatchMs = item.timestampMs();
+                }
             }
         }
-        return sameCount >= 3;
+
+        boolean withinOneMinute = (now - earliestMatchMs) <= 60_000L;
+        if (!withinOneMinute || (!compactFolded && sameCount < 2)) {
+            return false;
+        }
+
+        String dedupKey = key + "|" + normMsg;
+        Long lastTriggered = triggered71WindowMs.get(dedupKey);
+        if (lastTriggered != null && (now - lastTriggered) < 60_000L) {
+            return false;
+        }
+
+        triggered71WindowMs.put(dedupKey, now);
+        return true;
     }
 
     private void registerHudRenderer() {
