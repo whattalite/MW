@@ -60,7 +60,16 @@ public class AutoModerClient implements ClientModInitializer {
 
     static final List<ActionLogEntry> actionLogs = new ArrayList<>();
     static final List<ChatViolationEntry> chatViolationLogs = new ArrayList<>();
-    private static final Map<String, Deque<Long>> recentChatTimestamps = new HashMap<>();
+
+    private record TimedText(String normalizedText, long timestampMs) {}
+    private record Promo98Record(String normalizedText, long timestampMs, boolean wasViolation) {}
+
+    private static final Map<String, Deque<TimedText>> recentChatMessages = new HashMap<>();
+    private static final Map<String, Promo98Record> lastWarpClanPromo98 = new HashMap<>();
+
+    private static final Set<String> SYSTEM_ANNOUNCERS = Set.of(
+            "автошахта", "шахта", "сервер", "система", "объявление", "информация"
+    );
 
     private static String lastScannedAltsTarget = "";
     private static final List<String> lastScannedBannedNicks = new ArrayList<>();
@@ -137,9 +146,7 @@ public class AutoModerClient implements ClientModInitializer {
         final String targetNick;
         final List<String> allBannedCandidates;
 
-        // IP, собранные у онлайн-игрока (в порядке появления, первый = основной)
         final List<String> targetIps = new ArrayList<>();
-        // Карта: IP онлайн-игрока -> список забаненных твинков, у которых найден этот IP
         final Map<String, List<String>> ipToMatchedBanned = new LinkedHashMap<>();
         final Set<String> rejectedFor53Hist = new HashSet<>();
 
@@ -204,7 +211,6 @@ public class AutoModerClient implements ClientModInitializer {
             Pattern.CASE_INSENSITIVE
     );
 
-    private static final Pattern IPV4_PATTERN = Pattern.compile("\\b((?:\\d{1,3}\\.){3}\\d{1,3})\\b");
     private static final Pattern RULE_53_PATTERN = Pattern.compile("(?<![\\d.])5\\.3(?![\\d.])");
     private static final Pattern RULE_98_PATTERN = Pattern.compile("(?<![\\d.])9\\.8(?![\\d.])");
 
@@ -586,7 +592,7 @@ public class AutoModerClient implements ClientModInitializer {
                 }
                 config.enabled = !config.enabled;
                 saveConfig();
-                info("AutoModer: " + (config.enabled ? "§aВКЛЮЧЕН" : "§cВЫКЛЮЧЕН"));
+                info("AutoModer: " + (config.enabled ? "§aВКЛЮЧЕН" : "§cВЫКЛЕН"));
             }
 
             if (!DatabaseManager.isAuthorized()) {
@@ -669,17 +675,7 @@ public class AutoModerClient implements ClientModInitializer {
             return;
         }
 
-        boolean onlineNow = false;
-        if (client.getNetworkHandler() != null) {
-            for (PlayerListEntry entry : client.getNetworkHandler().getPlayerList()) {
-                if (entry.getProfile() != null
-                        && entry.getProfile().name() != null
-                        && entry.getProfile().name().equalsIgnoreCase(session.targetNick)) {
-                    onlineNow = true;
-                    break;
-                }
-            }
-        }
+        boolean onlineNow = isPlayerOnline(session.targetNick);
 
         if (!onlineNow && !session.playerOffline) {
             session.playerOffline = true;
@@ -705,7 +701,6 @@ public class AutoModerClient implements ClientModInitializer {
             String raw = stripColors(message.getString()).trim();
             if (raw.isEmpty()) return;
 
-            // Игнорируем сообщения самого мода и вывод /qq, чтобы избежать рекурсии в логах
             if (raw.startsWith("[AutoModer]") || raw.contains("[/mute ") || raw.contains("[/ban ")) {
                 return;
             }
@@ -775,10 +770,13 @@ public class AutoModerClient implements ClientModInitializer {
                 String sender = rawSender.replace("~", "");
                 String content = chatM.group(2).trim();
 
+                if (SYSTEM_ANNOUNCERS.contains(sender.toLowerCase(Locale.ROOT))) {
+                    return;
+                }
+
                 boolean hasChatArrow = raw.contains("⇨") || raw.contains("»");
                 boolean online = isPlayerOnline(sender);
 
-                // Пропускаем только если игрок онлайн в Tab ИЛИ это формат чата со стрелкой (кросс-порт / ~ник)
                 if (!online && !hasChatArrow) {
                     return;
                 }
@@ -1026,7 +1024,6 @@ public class AutoModerClient implements ClientModInitializer {
                 }
             }
 
-            // Если остались ещё не проверенные забаненные твинки — ищем замену с тем же IP
             if (pipe.candidateIndex + 1 < pipe.allBannedCandidates.size()) {
                 info("§7[Авто 5.3] У §e" + failedNick + " §7нет 5.3 в /hist — ищу следующий твинк с тем же IP...");
                 pipe.stage = Pipeline53Stage.BANNED_IPHIST;
@@ -1142,15 +1139,15 @@ public class AutoModerClient implements ClientModInitializer {
         if (chatMatcher.find()) {
             String rawNick = chatMatcher.group(1);
             String msgContent = chatMatcher.group(2).trim();
+            String cleanSender = rawNick.replace("~", "");
 
-            if (DatabaseManager.isHelper(rawNick.replace("~", ""))) {
+            if (SYSTEM_ANNOUNCERS.contains(cleanSender.toLowerCase(Locale.ROOT)) || DatabaseManager.isHelper(cleanSender)) {
                 return;
             }
 
             if (rawNick.startsWith("~")) {
-                String cleanFakeNick = rawNick.substring(1);
-                pendingRealname = new PendingRealname(cleanFakeNick, msgContent, now);
-                enqueueCommand("realname " + cleanFakeNick);
+                pendingRealname = new PendingRealname(cleanSender, msgContent, now);
+                enqueueCommand("realname " + cleanSender);
             } else {
                 processChatViolation(rawNick, msgContent);
             }
@@ -1351,8 +1348,12 @@ public class AutoModerClient implements ClientModInitializer {
         }
 
         if (!fromReason && WARP_CLAN_PROMO_98.matcher(text).find()) {
+            if (!isPromo98CooldownViolation(nick, text, System.currentTimeMillis(), true)) {
+                info("§79.8: реклама от §e" + nick + " §7в пределах нормы (1 раз в 2 мин).");
+                return false;
+            }
             pendingHist98 = new PendingHist98(nick, targetPort, System.currentTimeMillis() + 2500L);
-            info("9.8: §e" + nick + " §7→ проверяю §b/hist " + nick + "§7...");
+            info("9.8 (чаще 1 раза в 2 мин): §e" + nick + " §7→ проверяю §b/hist " + nick + "§7...");
             enqueueCommand("hist " + nick);
             return true;
         }
@@ -1415,15 +1416,17 @@ public class AutoModerClient implements ClientModInitializer {
             rule = "7.7";
             suggestedCmd = "ban " + nick + " 7.7 server:surv";
         } else if (WARP_CLAN_PROMO_98.matcher(msg).find()) {
-            rule = "9.8";
-            suggestedCmd = "mute " + nick + " 30m 9.8";
+            if (isPromo98CooldownViolation(nick, msg, now, true)) {
+                rule = "9.8";
+                suggestedCmd = "mute " + nick + " 30m 9.8";
+            }
         } else if (BEGGING_73.matcher(msg).find()) {
             rule = "7.3";
             suggestedCmd = "mute " + nick + " 30m 7.3";
         } else if (INSULT_HUMILIATION_THREAT_61.matcher(msg).find()) {
             rule = "6.1";
             suggestedCmd = "mute " + nick + " 2h 6.1";
-        } else if (isFloodViolation(nick, now)) {
+        } else if (isSpam71Violation(nick, msg, now)) {
             rule = "7.1";
             suggestedCmd = "mute " + nick + " 30m 7.1";
         }
@@ -1437,14 +1440,40 @@ public class AutoModerClient implements ClientModInitializer {
         }
     }
 
-    private static boolean isFloodViolation(String nick, long now) {
+    private static boolean isPromo98CooldownViolation(String nick, String msg, long now, boolean updateRecord) {
         String key = nick.toLowerCase(Locale.ROOT);
-        Deque<Long> times = recentChatTimestamps.computeIfAbsent(key, k -> new ArrayDeque<>());
-        while (!times.isEmpty() && now - times.peekFirst() > 10_000L) {
-            times.pollFirst();
+        String normMsg = msg.toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").trim();
+        Promo98Record prev = lastWarpClanPromo98.get(key);
+
+        if (prev != null && prev.normalizedText().equals(normMsg) && (now - prev.timestampMs()) < 10_000L) {
+            return prev.wasViolation();
         }
-        times.addLast(now);
-        return times.size() >= 4;
+
+        boolean violation = prev != null && (now - prev.timestampMs()) < 120_000L;
+        if (updateRecord) {
+            lastWarpClanPromo98.put(key, new Promo98Record(normMsg, now, violation));
+        }
+        return violation;
+    }
+
+    private static boolean isSpam71Violation(String nick, String msg, long now) {
+        String key = nick.toLowerCase(Locale.ROOT);
+        String normMsg = msg.toLowerCase(Locale.ROOT).replaceAll("\\s+", " ").trim();
+        if (normMsg.isEmpty()) return false;
+
+        Deque<TimedText> history = recentChatMessages.computeIfAbsent(key, k -> new ArrayDeque<>());
+        while (!history.isEmpty() && (now - history.peekFirst().timestampMs()) > 60_000L) {
+            history.pollFirst();
+        }
+        history.addLast(new TimedText(normMsg, now));
+
+        int sameCount = 0;
+        for (TimedText item : history) {
+            if (item.normalizedText().equals(normMsg)) {
+                sameCount++;
+            }
+        }
+        return sameCount >= 3;
     }
 
     private void registerHudRenderer() {
