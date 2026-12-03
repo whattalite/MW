@@ -705,6 +705,11 @@ public class AutoModerClient implements ClientModInitializer {
             String raw = stripColors(message.getString()).trim();
             if (raw.isEmpty()) return;
 
+            // Игнорируем сообщения самого мода и вывод /qq, чтобы избежать рекурсии в логах
+            if (raw.startsWith("[AutoModer]") || raw.contains("[/mute ") || raw.contains("[/ban ")) {
+                return;
+            }
+
             long now = System.currentTimeMillis();
 
             if (activeCheck != null && activeCheck.playerOffline && !activeCheck.twoMinPromptTriggered) {
@@ -766,13 +771,38 @@ public class AutoModerClient implements ClientModInitializer {
 
             Matcher chatM = CHAT_MSG_PATTERN.matcher(raw);
             if (chatM.find()) {
-                String sender = chatM.group(1).replace("~", "");
+                String rawSender = chatM.group(1);
+                String sender = rawSender.replace("~", "");
                 String content = chatM.group(2).trim();
+
+                boolean hasChatArrow = raw.contains("⇨") || raw.contains("»");
+                boolean online = isPlayerOnline(sender);
+
+                // Пропускаем только если игрок онлайн в Tab ИЛИ это формат чата со стрелкой (кросс-порт / ~ник)
+                if (!online && !hasChatArrow) {
+                    return;
+                }
+
                 if (!DatabaseManager.isHelper(sender) && !sender.equalsIgnoreCase(config.myNick)) {
                     scanChatForLogOnly(sender, content, now);
                 }
             }
         });
+    }
+
+    private static boolean isPlayerOnline(String nick) {
+        MinecraftClient client = MinecraftClient.getInstance();
+        if (client.getNetworkHandler() == null || nick == null || nick.isEmpty()) {
+            return false;
+        }
+        for (PlayerListEntry entry : client.getNetworkHandler().getPlayerList()) {
+            if (entry.getProfile() != null
+                    && entry.getProfile().name() != null
+                    && entry.getProfile().name().equalsIgnoreCase(nick)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean handleSeenResponseForCheck(String raw, long now) {
