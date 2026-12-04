@@ -1673,9 +1673,9 @@ public class AutoModerClient implements ClientModInitializer {
             RadarTrack track = radarTracks.get(target.getUuid());
             if (track == null || track.scores.isEmpty()) continue;
 
-            List> active = new ArrayList<>();
+            var active = new ArrayList>();
             double maxScore = 0.0;
-            for (Map.Entry<String, Double> entry : track.scores.entrySet()) {
+            for (var entry : track.scores.entrySet()) {
                 if (entry.getValue() >= 15.0) {
                     active.add(entry);
                     if (entry.getValue() > maxScore) {
@@ -1691,6 +1691,7 @@ public class AutoModerClient implements ClientModInitializer {
                 if (i > 0) sb.append(" ");
                 sb.append(active.get(i).getKey()).append(":").append(active.get(i).getValue().intValue()).append("%");
             }
+            
             String label = sb.toString();
 
             Vec3d headWorld = new Vec3d(target.getX(), target.getY() + target.getHeight() + 0.65, target.getZ());
