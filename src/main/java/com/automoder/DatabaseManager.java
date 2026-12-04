@@ -27,8 +27,8 @@ public class DatabaseManager {
 
     // ВСТАВЬ СЮДА СВОЙ URL FIREBASE REALTIME DATABASE (без слэша в конце)
     // Если оставить пустым — мод будет работать в автономном (локальном) режиме
-    private static final String FIREBASE_DB_URL = "";
-    private static final String ADMIN_SECRET_KEY = "MW_ADMIN_2026";
+    private static final String FIREBASE_DB_URL = "https://auto-punish-default-rtdb.europe-west1.firebasedatabase.app/";
+    private static final String ADMIN_SECRET_KEY = "fish_N_ships01";
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Path LOCAL_CACHE_PATH = FabricLoader.getInstance().getConfigDir().resolve("automoder_db_cache.json");
