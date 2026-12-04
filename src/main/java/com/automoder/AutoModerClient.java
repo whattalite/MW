@@ -1106,7 +1106,7 @@ public class AutoModerClient implements ClientModInitializer {
                 prof.scaffoldSuspicion = Math.max(0, prof.scaffoldSuspicion - 2);
             }
 
-            Vec3d curPos = target.getPos();
+            Vec3d curPos = new Vec3d(target.getX(), target.getY(), target.getZ());
             double horizMove = 0.0;
             if (prof.lastPos != null) {
                 horizMove = Math.hypot(curPos.x - prof.lastPos.x, curPos.z - prof.lastPos.z);
@@ -2796,11 +2796,34 @@ public class AutoModerClient implements ClientModInitializer {
         });
     }
 
+    private static java.lang.reflect.Method cachedCameraPosMethod = null;
+    private static boolean cameraPosMethodSearched = false;
+    
+    private static Vec3d getCameraPosition(Camera camera) {
+        try {
+            if (!cameraPosMethodSearched) {
+                cameraPosMethodSearched = true;
+                for (String name : new String[]{"getCameraPos", "getPos"}) {
+                    try {
+                        cachedCameraPosMethod = Camera.class.getMethod(name);
+                        break;
+                    } catch (NoSuchMethodException ignored) {
+                    }
+                }
+            }
+            if (cachedCameraPosMethod != null) {
+                return (Vec3d) cachedCameraPosMethod.invoke(camera);
+            }
+        } catch (Exception ignored) {
+        }
+        return Vec3d.ZERO;
+    }
+
     private void renderCheatRadarPlates(DrawContext ctx, MinecraftClient client, int sw, int sh) {
         Camera camera = client.gameRenderer.getCamera();
         if (camera == null) return;
 
-        Vec3d camPos = camera.getPos();
+        Vec3d camPos = getCameraPosition(camera);
         Quaternionf camRot = new Quaternionf(camera.getRotation()).conjugate();
         double fovRad = Math.toRadians(client.options.getFov().getValue());
         double focalLen = (sh / 2.0) / Math.tan(fovRad / 2.0);
@@ -2814,7 +2837,7 @@ public class AutoModerClient implements ClientModInitializer {
             CheatRadarProfile prof = radarProfiles.get(target.getUuid());
             if (prof == null || prof.getMaxScore() < 15) continue;
 
-            Vec3d headWorld = target.getPos().add(0, target.getHeight() + 0.65, 0);
+            Vec3d headWorld = new Vec3d(target.getX(), target.getY() + target.getHeight() + 0.65, target.getZ());
             Vec3d rel = headWorld.subtract(camPos);
             Vector3f v = new Vector3f((float) rel.x, (float) rel.y, (float) rel.z);
             camRot.transform(v);
