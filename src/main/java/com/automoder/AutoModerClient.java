@@ -68,7 +68,51 @@ public class AutoModerClient implements ClientModInitializer {
     // Состояния экспериментальной авто-проверки наказаний донатеров из чата и листов
     private static PendingChatDonatorHeader pendingChatDonatorHeader = null;
     private static PendingSpecialDonatorCheck pendingSpecialDonatorCheck = null;
+    private static PendingShistVerify pendingShistVerify = null;
+
+    private static final Pattern SHIST_OWNER_HEADER_PATTERN = Pattern.compile(
+            "Список\\s+наказаний,\\s+выданных\\s+игроком\\s+([" + NICK_CHARS + "]{2,24})",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+    
     private static PendingDonatorHistVerify pendingDonatorHistVerify = null;
+
+    private static class PendingShistVerify {
+        final String donatorNick;       // кто выдал 5.12-5.15
+        final String victimNick;        // кто получил 5.12-5.15 (его /shist проверяем)
+        final DonatorActionType actionType;
+        final String issuedRule512_515; // какой именно пункт (5.12 / 5.13 / 5.14 / 5.15) выдал донатер
+        final String targetPort;
+        final String offenseDate;
+        final boolean victimAlreadyRevoked;
+        long deadlineMs;
+
+        boolean headerSeen = false;
+        boolean foundValidAutoCase = false;
+        boolean foundWordReasonManual = false;
+        String manualWordReasonSnippet = "";
+        String mismatchDetails = null;
+
+        PendingShistVerify(
+                String donatorNick,
+                String victimNick,
+                DonatorActionType actionType,
+                String issuedRule512_515,
+                String targetPort,
+                String offenseDate,
+                boolean victimAlreadyRevoked,
+                long deadlineMs
+        ) {
+            this.donatorNick = donatorNick;
+            this.victimNick = victimNick;
+            this.actionType = actionType;
+            this.issuedRule512_515 = issuedRule512_515;
+            this.targetPort = targetPort;
+            this.offenseDate = offenseDate;
+            this.victimAlreadyRevoked = victimAlreadyRevoked;
+            this.deadlineMs = deadlineMs;
+        }
+    }
 
     static ActiveCheckSession activeCheck = null;
     private static String screenAlertBanner = null;
@@ -1091,6 +1135,10 @@ public class AutoModerClient implements ClientModInitializer {
                 finalizeDonatorHistVerify();
             }
 
+            if (pendingShistVerify != null && now >= pendingShistVerify.deadlineMs) {
+                finalizeShistVerify(now);
+            }
+
             if (pendingHist98 != null && now >= pendingHist98.deadlineMs) {
                 PendingHist98 p = pendingHist98;
                 pendingHist98 = null;
@@ -1429,6 +1477,12 @@ public class AutoModerClient implements ClientModInitializer {
 
             if (!config.enabled) return;
 
+            if (pendingShistVerify != null) {
+                if (handleShistVerifyChatLine(raw, now)) {
+                    return;
+                }
+            }
+
             // 1. Обработка ответа /hist <донатер> перед выдачей наказания
             if (pendingDonatorHistVerify != null) {
                 if (handleDonatorHistVerifyChatLine(raw, now)) {
@@ -1543,6 +1597,14 @@ public class AutoModerClient implements ClientModInitializer {
     private boolean tryHandleIncomingChatOrListDonatorPunish(String raw, long now) {
         // --- ЗАЩИТА: не парсим строки чужого /hist как /banlist ---
         if (HIST_OWNER_HEADER_PATTERN.matcher(raw).find()) {
+            ignoreListParsingUntilMs = now + 1500L;
+            return false;
+        }
+        if (now < ignoreListParsingUntilMs) {
+            return false;
+        }
+
+        if (HIST_OWNER_HEADER_PATTERN.matcher(raw).find() || SHIST_OWNER_HEADER_PATTERN.matcher(raw).find()) {
             ignoreListParsingUntilMs = now + 1500L;
             return false;
         }
@@ -1683,6 +1745,30 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     private void routeDonatorPunishmentWithSpecialChecks(String donatorNick, String victimNick, DonatorActionType actionType, String reason, String targetPort, long now) {
+        Matcher rule512M = DONATOR_PUNISH_RULE_PATTERN.matcher(reason);
+        if (rule512M.find()) {
+            String issuedCode = rule512M.group();
+            if (pendingShistVerify != null) return;
+
+            String resolvedDate = (lastListOffenseDate != null && !lastListOffenseDate.isEmpty())
+                    ? lastListOffenseDate
+                    : LocalDate.now().format(SERVER_DATE_FMT);
+
+            pendingShistVerify = new PendingShistVerify(
+                    donatorNick,
+                    victimNick,
+                    actionType,
+                    issuedCode,
+                    targetPort,
+                    resolvedDate,
+                    lastListAlreadyRevoked,
+                    now + 2600L
+            );
+            info("§e[Авто-Дон] §7Выдано §e" + issuedCode + " §7от §e" + donatorNick + " §7игроку §e" + victimNick + " §7→ проверяю §b/shist " + victimNick + "§7...");
+            enqueueCommand("shist " + victimNick);
+            return;
+        }
+        
         String lowerReason = reason.toLowerCase(Locale.ROOT).trim();
 
         if (actionType == DonatorActionType.BAN) {
@@ -1814,6 +1900,154 @@ public class AutoModerClient implements ClientModInitializer {
         );
         info("§e[Авто-Дон] §7Проверяю §b/hist " + donatorNick + " §7(ищу §e" + actionType.ruleCode + "§7 за §e" + resolvedDate + "§7)...");
         enqueueCommand("hist " + donatorNick);
+    }
+
+    private boolean handleShistVerifyChatLine(String raw, long now) {
+        PendingShistVerify s = pendingShistVerify;
+        if (s == null) return false;
+
+        String lower = raw.toLowerCase(Locale.ROOT);
+        String victimLower = s.victimNick.toLowerCase(Locale.ROOT);
+
+        Matcher headerM = SHIST_OWNER_HEADER_PATTERN.matcher(raw);
+        if (headerM.find()) {
+            ignoreListParsingUntilMs = now + 1500L;
+            if (headerM.group(1).equalsIgnoreCase(s.victimNick)) {
+                s.headerSeen = true;
+                s.deadlineMs = now + 850L;
+            }
+            return true;
+        }
+
+        if (s.headerSeen || lower.contains("выданных игроком " + victimLower)) {
+            ignoreListParsingUntilMs = now + 1200L;
+            s.deadlineMs = now + 750L;
+
+            // Ищем строки наказаний, которые выдал victimNick
+            DonatorActionType victimIssuedAction = null;
+            Matcher passiveM = LIST_PASSIVE_PATTERN.matcher(raw);
+            if (passiveM.find() && passiveM.group(4).equalsIgnoreCase(s.victimNick)) {
+                victimIssuedAction = DonatorActionType.fromRussianVerb(passiveM.group(2));
+            } else {
+                Matcher activeM = LIST_ACTIVE_PATTERN.matcher(raw);
+                if (activeM.find() && activeM.group(2).equalsIgnoreCase(s.victimNick)) {
+                    victimIssuedAction = DonatorActionType.fromRussianVerb(activeM.group(3));
+                }
+            }
+
+            if (victimIssuedAction == null) {
+                return true;
+            }
+
+            // Смотрим только актуальные записи за день нарушения или за сегодня
+            String todayStr = LocalDate.now().format(SERVER_DATE_FMT);
+            Matcher dateM = PUNISH_DATE_PATTERN.matcher(raw);
+            if (dateM.find()) {
+                String entryDate = dateM.group(1);
+                if (!entryDate.equals(s.offenseDate) && !entryDate.equals(todayStr)) {
+                    return true;
+                }
+            }
+
+            // Извлекаем причину, которую указал victimNick
+            String victimReason = "";
+            Matcher reasonM = Pattern.compile("по\\s+причине:\\s*'([^']*)'", Pattern.CASE_INSENSITIVE).matcher(raw);
+            if (reasonM.find()) {
+                victimReason = cleanReasonText(reasonM.group(1));
+            } else {
+                Matcher altReasonM = DONATOR_REASON_PATTERN.matcher(raw);
+                if (altReasonM.find()) {
+                    victimReason = cleanReasonText(altReasonM.group(1));
+                }
+            }
+
+            // Если причина написана словами (например, "оск", "флуд", "помеха", "трапер") — просим проверить вручную
+            if (!victimReason.isEmpty()
+                    && !RULE_NUMBER_EXTRACT.matcher(victimReason).find()
+                    && VALID_WORD_REASONS.matcher(victimReason).matches()) {
+                s.foundWordReasonManual = true;
+                s.manualWordReasonSnippet = victimReason;
+                return true;
+            }
+
+            // Проверяем, нарушил ли сам victimNick правила выдачи наказания
+            boolean victimViolated = false;
+            if (victimReason.isEmpty() || victimReason.equalsIgnoreCase("Причина не указана!")) {
+                victimViolated = true;
+            } else if (hasRuleViolationTextOnly(victimReason)) {
+                victimViolated = true;
+            } else {
+                Matcher rm = RULE_NUMBER_EXTRACT.matcher(victimReason);
+                boolean hasRuleNum = false;
+                while (rm.find()) {
+                    hasRuleNum = true;
+                    if (victimIssuedAction.forbiddenRules.contains(rm.group(1))) {
+                        victimViolated = true;
+                        break;
+                    }
+                }
+                if (!hasRuleNum) {
+                    // Написан бред / не правило и не корректная словесная причина (например "гей", "123")
+                    victimViolated = true;
+                }
+            }
+
+            if (victimViolated) {
+                // Сверяем, правильный ли пункт (5.12 / 5.13 / 5.14 / 5.15) выдал донатер за это действие
+                if (victimIssuedAction.ruleCode.equals(s.issuedRule512_515)) {
+                    s.foundValidAutoCase = true;
+                } else {
+                    s.mismatchDetails = "игрок выдал " + victimIssuedAction.name() + " (нужно " + victimIssuedAction.ruleCode + ", а выдано " + s.issuedRule512_515 + ")";
+                }
+            } else {
+                s.mismatchDetails = "наказание в /shist " + s.victimNick + " («" + victimReason + "») было корректным";
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private void finalizeShistVerify(long now) {
+        PendingShistVerify s = pendingShistVerify;
+        pendingShistVerify = null;
+        if (s == null) return;
+
+        if (s.foundWordReasonManual) {
+            info("§e[Авто-Дон] §7У §e" + s.victimNick + " §7в /shist причина указана словами («§f" + s.manualWordReasonSnippet + "§7») — проверьте вручную!");
+            return;
+        }
+
+        if (s.foundValidAutoCase) {
+            info("§a[Авто-Дон] §7По /shist §e" + s.victimNick + " §7действительно нарушил — §e" + s.donatorNick + " §7выдал §e" + s.issuedRule512_515 + " §7корректно.");
+            return;
+        }
+
+        String details = (s.mismatchDetails != null)
+                ? s.mismatchDetails
+                : "в /shist " + s.victimNick + " не найдено некорректных выдач за " + s.offenseDate;
+
+        startDonatorHistVerification(
+                s.donatorNick,
+                s.victimNick,
+                s.actionType,
+                null,
+                details,
+                s.targetPort,
+                s.offenseDate,
+                s.victimAlreadyRevoked,
+                now
+        );
+    }
+
+    private static boolean hasRuleViolationTextOnly(String text) {
+        return CHEAT_CONFESSION_51.matcher(text).find()
+                || FAMILY_INSULT_63.matcher(text).find()
+                || isStaffInsult(text)
+                || PROMO_MC_SERVER_75.matcher(text).find()
+                || PROMO_TG_DC_74.matcher(text).find()
+                || SERVER_INSULT_77.matcher(text).find()
+                || INSULT_HUMILIATION_THREAT_61.matcher(text).find();
     }
 
     private boolean handleDonatorHistVerifyChatLine(String raw, long now) {
