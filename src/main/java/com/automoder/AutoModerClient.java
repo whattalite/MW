@@ -1423,35 +1423,82 @@ public class AutoModerClient implements ClientModInitializer {
     // АВТО 5.3 (/ALTS)
     // =========================================================================
 
+    private boolean tryStart53FromScanText(String text, long now) {
+        Matcher scanM = SCAN_PLAYER_HEADER_PATTERN.matcher(text);
+        if (!scanM.find()) return false;
+
+        String targetNick = scanM.group(1);
+        if (isSystemOrStaffIssuer("", targetNick)) return true;
+
+        Pending53Check check = new Pending53Check(targetNick, now + 2600L);
+        java.util.Set uniqueNicks = new java.util.LinkedHashSet();
+
+        String afterHeader = text.substring(scanM.end());
+        String[] lines = afterHeader.split("\\R");
+        for (String line : lines) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) continue;
+            if (trimmed.contains("[Онлайн]") || trimmed.contains("[Оффлайн]") || trimmed.contains("[Забанен]")) {
+                continue;
+            }
+            for (String token : trimmed.split("[,\\s]+")) {
+                String cleanNick = token.replaceAll("^\\[\\d{2}:\\d{2}:\\d{2}\\]", "").trim();
+                if (cleanNick.matches("[" + NICK_CHARS + "]{2,24}")) {
+                    uniqueNicks.add(cleanNick);
+                }
+            }
+        }
+
+        uniqueNicks.add(targetNick);
+        check.alts.addAll(uniqueNicks);
+        check.waitingForAltsList = false;
+
+        pending53Check = check;
+        info("§e[Авто 5.3] §7Проверяю твинки игрока §e" + targetNick + " §7(" + check.alts.size() + " шт.)...");
+        enqueueCommand("hist " + check.alts.get(0));
+        return true;
+    }
+
     private boolean handle53ChatLine(String raw, long now) {
         Pending53Check c = pending53Check;
         if (c == null) return false;
 
         String lower = raw.toLowerCase(Locale.ROOT);
-        if (!c.altsReceived) {
-            Matcher am = ALTS_LINE_PATTERN.matcher(raw);
-            if (am.find()) {
-                c.altsReceived = true;
-                String[] parts = am.group(1).split("[,\\s]+");
-                for (String p : parts) {
+        if (c.waitingForAltsList) {
+            Matcher scanM = SCAN_PLAYER_HEADER_PATTERN.matcher(raw);
+            if (scanM.find()) {
+                c.deadlineMs = now + 1500L;
+                return true;
+            }
+            if (raw.contains("[Онлайн]") || raw.contains("[Оффлайн]") || raw.contains("[Забанен]")) {
+                c.legendSeen = true;
+                c.deadlineMs = now + 1500L;
+                return true;
+            }
+            if (c.legendSeen) {
+                java.util.Set uniqueNicks = new java.util.LinkedHashSet(c.alts);
+                String body = raw.replaceAll("^\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*", "");
+                for (String p : body.split("[,\\s]+")) {
                     String clean = stripFormatting(p).trim();
-                    if (!clean.isEmpty() && !clean.equalsIgnoreCase(c.targetNick) && clean.matches("[" + NICK_CHARS + "]{2,24}")) {
-                        c.alts.add(clean);
+                    if (clean.matches("[" + NICK_CHARS + "]{2,24}")) {
+                        uniqueNicks.add(clean);
                     }
                 }
-                if (c.alts.isEmpty()) {
-                    pending53Check = null;
+                if (!uniqueNicks.isEmpty()) {
+                    uniqueNicks.add(c.targetNick);
+                    c.alts.clear();
+                    c.alts.addAll(uniqueNicks);
+                    c.waitingForAltsList = false;
+                    c.deadlineMs = now + 2200L;
+                    enqueueCommand("hist " + c.alts.get(0));
                     return true;
                 }
-                c.deadlineMs = now + 2200L;
-                enqueueCommand("hist " + c.alts.get(0));
-                return true;
             }
             return false;
         }
 
-        if (c.index < c.alts.size()) {
-            String curAlt = c.alts.get(c.index);
+        if (c.index != c.alts.size() && c.index != -1) {
+            String curAlt = (String) c.alts.get(c.index);
             if (HIST_OWNER_HEADER_PATTERN.matcher(raw).find() || lower.startsWith("- " + curAlt.toLowerCase(Locale.ROOT) + " ")) {
                 ignoreListParsingUntilMs = now + 1200L;
                 c.deadlineMs = now + 800L;
