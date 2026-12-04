@@ -1673,21 +1673,23 @@ public class AutoModerClient implements ClientModInitializer {
             RadarTrack track = radarTracks.get(target.getUuid());
             if (track == null || track.scores.isEmpty()) continue;
 
-            var active = new ArrayList>();
+            java.util.List active = new java.util.ArrayList();
             double maxScore = 0.0;
-            for (var entry : track.scores.entrySet()) {
-                if (entry.getValue() >= 15.0) {
+            for (Object obj : track.scores.entrySet()) {
+                java.util.Map.Entry entry = (java.util.Map.Entry) obj;
+                double val = ((Double) entry.getValue()).doubleValue();
+                if (val >= 15.0) {
                     active.add(entry);
-                    if (entry.getValue() > maxScore) {
-                        maxScore = entry.getValue();
+                    if (val > maxScore) {
+                        maxScore = val;
                     }
                 }
             }
             if (active.isEmpty()) continue;
 
             active.sort((a, b) -> Double.compare(
-                ((Double) ((java.util.Map.Entry) b).getValue()).doubleValue(),
-                ((Double) ((java.util.Map.Entry) a).getValue()).doubleValue()
+                    ((Double) ((java.util.Map.Entry) b).getValue()).doubleValue(),
+                    ((Double) ((java.util.Map.Entry) a).getValue()).doubleValue()
             ));
             StringBuilder sb = new StringBuilder();
             int limit = Math.min(4, active.size());
