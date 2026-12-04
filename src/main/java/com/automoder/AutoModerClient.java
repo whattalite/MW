@@ -69,11 +69,6 @@ public class AutoModerClient implements ClientModInitializer {
     private static PendingChatDonatorHeader pendingChatDonatorHeader = null;
     private static PendingSpecialDonatorCheck pendingSpecialDonatorCheck = null;
     private static PendingShistVerify pendingShistVerify = null;
-
-    private static final Pattern SHIST_OWNER_HEADER_PATTERN = Pattern.compile(
-            "Список\\s+наказаний,\\s+выданных\\s+игроком\\s+([" + NICK_CHARS + "]{2,24})",
-            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
-    );
     
     private static PendingDonatorHistVerify pendingDonatorHistVerify = null;
 
@@ -404,6 +399,11 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     private static final String NICK_CHARS = "A-Za-zА-Яа-яЁё0-9_";
+
+    private static final Pattern SHIST_OWNER_HEADER_PATTERN = Pattern.compile(
+            "Список\\s+наказаний,\\s+выданных\\s+игроком\\s+([" + NICK_CHARS + "]{2,24})",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
 
     private static final Pattern ALTS_SCAN_PATTERN = Pattern.compile(
             "Сканируем\\s+игрока\\s+([" + NICK_CHARS + "]{3,20})",
