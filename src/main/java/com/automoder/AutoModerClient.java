@@ -9,6 +9,7 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
+import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.MinecraftClient;
@@ -16,21 +17,31 @@ import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.ChatScreen;
 import net.minecraft.client.network.PlayerListEntry;
 import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.render.Camera;
 import net.minecraft.client.util.InputUtil;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.sound.SoundEvents;
 import net.minecraft.text.ClickEvent;
 import net.minecraft.text.MutableText;
 import net.minecraft.text.Style;
 import net.minecraft.text.Text;
+import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
 import org.lwjgl.glfw.GLFW;
 
 import java.io.IOException;
 import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.WeekFields;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -54,6 +65,11 @@ public class AutoModerClient implements ClientModInitializer {
     private static PendingDonatorPunish pendingDonatorPunish = null;
     private static PendingHist98 pendingHist98 = null;
 
+    // Состояния экспериментальной авто-проверки наказаний донатеров из чата и листов
+    private static PendingChatDonatorHeader pendingChatDonatorHeader = null;
+    private static PendingSpecialDonatorCheck pendingSpecialDonatorCheck = null;
+    private static PendingDonatorHistVerify pendingDonatorHistVerify = null;
+
     static ActiveCheckSession activeCheck = null;
     private static String screenAlertBanner = null;
     private static long screenAlertUntilMs = 0;
@@ -67,10 +83,72 @@ public class AutoModerClient implements ClientModInitializer {
     private static final Map<String, Deque<TimedText>> recentChatMessages = new HashMap<>();
     private static final Map<String, Long> triggered71WindowMs = new HashMap<>();
     private static final Map<String, Promo98Record> lastWarpClanPromo98 = new HashMap<>();
+    private static final Map<String, Long> noteAlertCooldownMs = new HashMap<>();
+    private static final Map<String, Long> recentAutoDonatorHandledMs = new HashMap<>();
+
+    private static long nextAutoDbSyncMs = 0;
+    private static long lastPlaytimeTickMs = 0;
+    private static long unsavedPlaytimeMs = 0;
+
+    private static String lastBypassedCommand = "";
+    private static long lastBypassPromptMs = 0;
 
     private static final Set<String> SYSTEM_ANNOUNCERS = Set.of(
             "автошахта", "шахта", "сервер", "система", "объявление", "информация"
     );
+
+    private static final Set<String> VALID_SERVER_RULES = Set.of(
+            "5.1", "5.2", "5.3", "5.4", "5.5", "5.6", "5.7", "5.8", "5.9", "5.10",
+            "5.11", "5.12", "5.13", "5.14", "5.15", "5.16", "5.17", "5.18", "5.19",
+            "6.1", "6.2", "6.3", "6.4",
+            "7.1", "7.2", "7.3", "7.4", "7.5", "7.6", "7.7", "7.8", "7.9", "7.10",
+            "8.1", "8.2",
+            "9.1", "9.2", "9.3", "9.4", "9.5", "9.6", "9.7", "9.8", "9.9",
+            "10.0"
+    );
+
+    private static final Set<String> FORBIDDEN_59_BAN_PORTS = Set.of(
+            "surv-1", "surv-4", "surv-5", "surv-7"
+    );
+
+    private static final Map<UUID, CheatRadarProfile> radarProfiles = new ConcurrentHashMap<>();
+
+    private static class CheatRadarProfile {
+        String name = "";
+        float lastYaw = 0f;
+        float lastPitch = 0f;
+        Vec3d lastPos = null;
+        long lastSwingMs = 0;
+
+        int lastHurtTime = 0;
+        long lastHurtMs = 0;
+        boolean hurtKnockbackEvaluated = true;
+
+        boolean hadOffhandItem = false;
+        long offhandLostMs = 0;
+
+        double maxJumpYInAir = 0.0;
+        double groundYBeforeJump = 0.0;
+        boolean wasOnGround = true;
+
+        int reachSuspicion = 0;
+        int hitboxSuspicion = 0;
+        int killauraSuspicion = 0;
+        int akbSuspicion = 0;
+        int criticalsSuspicion = 0;
+        int autoTotemSuspicion = 0;
+        int noSlowSuspicion = 0;
+        int speedSuspicion = 0;
+        int scaffoldSuspicion = 0;
+        long lastUpdatedMs = 0;
+
+        int getMaxScore() {
+            int max = Math.max(Math.max(reachSuspicion, hitboxSuspicion), Math.max(killauraSuspicion, akbSuspicion));
+            max = Math.max(max, Math.max(criticalsSuspicion, autoTotemSuspicion));
+            max = Math.max(max, Math.max(noSlowSuspicion, Math.max(speedSuspicion, scaffoldSuspicion)));
+            return max;
+        }
+    }
 
     private static String lastScannedAltsTarget = "";
     private static final List<String> lastScannedBannedNicks = new ArrayList<>();
@@ -83,13 +161,15 @@ public class AutoModerClient implements ClientModInitializer {
             "5.2", "5.3", "5.4", "5.19", "6.1", "6.4", "7.1", "7.2", "7.3"
     );
 
+    // 5.17 разрешён для мута донатерам, 10.0 запрещён
     private static final Set<String> FORBIDDEN_MUTE_RULES = Set.of(
             "5.1", "5.2", "5.3", "5.4", "5.5", "5.6", "5.7", "5.8", "5.9", "5.10",
-            "5.12", "5.13", "5.14", "5.15", "5.16", "5.17", "5.18", "5.19",
+            "5.12", "5.13", "5.14", "5.15", "5.16", "5.18", "5.19",
             "6.2", "6.3", "6.4",
             "7.4", "7.5", "7.6", "7.7", "7.8", "7.9", "7.10",
             "8.1", "8.2",
-            "9.1", "9.2", "9.3", "9.4", "9.5", "9.6", "9.7"
+            "9.1", "9.2", "9.3", "9.4", "9.5", "9.6", "9.7",
+            "10.0"
     );
 
     private static final Set<String> FORBIDDEN_KICK_RULES = Set.of(
@@ -134,6 +214,58 @@ public class AutoModerClient implements ClientModInitializer {
             if (v.startsWith("замучен") || v.startsWith("замутил")) return MUTE;
             if (v.startsWith("кикнут") || v.startsWith("кикнул")) return KICK;
             return WARN;
+        }
+    }
+
+    private enum SpecialCheckMode {
+        HIST_58_INTERFERENCE,
+        DONINFO_510_TRAPPER,
+        BANLIST_59_PORT
+    }
+
+    private static class PendingSpecialDonatorCheck {
+        final SpecialCheckMode mode;
+        final String donatorNick;
+        final String victimNick;
+        final String reason;
+        final String initialPort;
+        long deadlineMs;
+
+        boolean hasWarn = false;
+        boolean hasKick = false;
+        String detectedPort59 = null;
+
+        PendingSpecialDonatorCheck(SpecialCheckMode mode, String donatorNick, String victimNick, String reason, String initialPort, long deadlineMs) {
+            this.mode = mode;
+            this.donatorNick = donatorNick;
+            this.victimNick = victimNick;
+            this.reason = reason;
+            this.initialPort = initialPort;
+            this.deadlineMs = deadlineMs;
+        }
+    }
+
+    // Проверка /hist донатера перед выдачей наказания, чтобы не дублировать уже выданное наказание
+    private static class PendingDonatorHistVerify {
+        final String donatorNick;
+        final String victimNick;
+        final DonatorActionType actionType;
+        final String overrideRuleWithDetails;
+        final String details;
+        final String targetPort;
+        long deadlineMs;
+        boolean headerSeen = false;
+        boolean alreadyPunished = false;
+        String existingPunishInfo = "";
+
+        PendingDonatorHistVerify(String donatorNick, String victimNick, DonatorActionType actionType, String overrideRuleWithDetails, String details, String targetPort, long deadlineMs) {
+            this.donatorNick = donatorNick;
+            this.victimNick = victimNick;
+            this.actionType = actionType;
+            this.overrideRuleWithDetails = overrideRuleWithDetails;
+            this.details = details;
+            this.targetPort = targetPort;
+            this.deadlineMs = deadlineMs;
         }
     }
 
@@ -193,7 +325,25 @@ public class AutoModerClient implements ClientModInitializer {
 
     record ActionLogEntry(String time, String nick, String rule, String command) {}
 
-    record ChatViolationEntry(String time, String nick, String rule, String snippet, String suggestedCmd) {}
+    static class ChatViolationEntry {
+        final String time;
+        final String nick;
+        final String rule;
+        final String snippet;
+        final String suggestedCmd;
+        boolean punished;
+        String punishedBy;
+
+        ChatViolationEntry(String time, String nick, String rule, String snippet, String suggestedCmd) {
+            this.time = time;
+            this.nick = nick;
+            this.rule = rule;
+            this.snippet = snippet;
+            this.suggestedCmd = suggestedCmd;
+            this.punished = false;
+            this.punishedBy = "";
+        }
+    }
 
     private static final String NICK_CHARS = "A-Za-zА-Яа-яЁё0-9_";
 
@@ -214,6 +364,7 @@ public class AutoModerClient implements ClientModInitializer {
 
     private static final Pattern RULE_53_PATTERN = Pattern.compile("(?<![\\d.])5\\.3(?![\\d.])");
     private static final Pattern RULE_98_PATTERN = Pattern.compile("(?<![\\d.])9\\.8(?![\\d.])");
+    private static final Pattern DONATOR_PUNISH_RULE_PATTERN = Pattern.compile("(?<![\\d.])5\\.(?:12|13|14|15)(?![\\d.])");
     private static final Pattern COMPACT_CHAT_SPAM_COUNT = Pattern.compile("\\(x([2-9]|\\d{2,})\\)\\s*$");
 
     private static final Pattern SEEN_MINUTES_PATTERN = Pattern.compile(
@@ -241,6 +392,11 @@ public class AutoModerClient implements ClientModInitializer {
             Pattern.CASE_INSENSITIVE
     );
 
+    private static final Pattern JOIN_MSG_PATTERN = Pattern.compile(
+            "Игрок\\s+(?:[А-Яа-яЁёA-Za-z]+\\s+)?([" + NICK_CHARS + "]{3,20})\\s+(?:заш[её]л|присоединился)\\s+на\\s+сервер",
+            Pattern.CASE_INSENSITIVE
+    );
+
     private static final Pattern DONATOR_REASON_PATTERN = Pattern.compile(
             "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*Причина:\\s*(.+?)(?=\\s*(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*(?:Время|Дата|Истекает|Сервер):|\\)|\\]|$)",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL
@@ -253,7 +409,7 @@ public class AutoModerClient implements ClientModInitializer {
             "(?:оск\\S*|оскорбл\\S*|флуд\\S*|спам\\S*|капс\\S*|мат\\S*|нецензур\\S*|" +
             "реклам\\S*|пиар\\S*|попрошай\\S*|чит\\S*|сторон\\S*|багоюз\\S*|дюп\\S*|" +
             "помех\\S*|неадекват\\S*|провокац\\S*|обман\\S*|грифер\\S*|тим\\S*|лив\\S*|" +
-            "упом\\S*|родн\\S*|дезинф\\S*|выдач\\S*|попрошайничество)" +
+            "упом\\S*|родн\\S*|дезинф\\S*|выдач\\S*|попрошайничество|трапер\\S*|трапк\\S*)" +
             ")(?:[\\s.,!\\-()\\[\\]]+.*)?$",
             Pattern.CASE_INSENSITIVE
     );
@@ -265,10 +421,10 @@ public class AutoModerClient implements ClientModInitializer {
     );
 
     private static final Pattern STAFF_INSULT_62 = Pattern.compile(
-            "(?:\\b(?:модер\\S*|хелпер\\S*|админ\\S*|куратор\\S*|персонал\\S*|стафф\\S*)\\b.*?" +
-            "(?:даун\\S*|еблан\\S*|пидор\\S*|пидр\\S*|шлюх\\S*|сук\\S*|мраз\\S*|хуй\\S*|хуе\\S*|бля\\S*|конч\\S*|уеб\\S*|уёб\\S*|гандон\\S*|гондон\\S*|чмо\\S*|лох\\S*|тварь\\S*|дебил\\S*|идиот\\S*|мудак\\S*|клоун\\S*|бездар\\S*|сос\\S*|туп\\S*))|" +
-            "(?:(?:даун\\S*|еблан\\S*|пидор\\S*|пидр\\S*|шлюх\\S*|сук\\S*|мраз\\S*|хуй\\S*|хуе\\S*|бля\\S*|конч\\S*|уеб\\S*|уёб\\S*|гандон\\S*|гондон\\S*|чмо\\S*|лох\\S*|тварь\\S*|дебил\\S*|идиот\\S*|мудак\\S*|клоун\\S*|бездар\\S*|сос\\S*|туп\\S*).*?" +
-            "\\b(?:модер\\S*|хелпер\\S*|админ\\S*|куратор\\S*|персонал\\S*|стафф\\S*)\\b)",
+            "(?:\\b(?:модер\\S*|хелпер\\S*|админ\\S*|куратор\\S*|персонал\\S*|стафф\\S*|staff|moder\\S*|helper\\S*|admin\\S*)\\b.*?" +
+            "(?:даун\\S*|еблан\\S*|ебан\\S*|пидор\\S*|пидр\\S*|шлюх\\S*|шалав\\S*|сук\\S*|мраз\\S*|хуй\\S*|хуе\\S*|хуи\\S*|бля\\S*|конч\\S*|уеб\\S*|уёб\\S*|гандон\\S*|гондон\\S*|чмо\\S*|лох\\S*|тварь\\S*|дебил\\S*|идиот\\S*|мудак\\S*|клоун\\S*|бездар\\S*|сос\\S*|туп\\S*|позор\\S*|слаб\\S*|нищ\\S*|бомж\\S*|подсос\\S*|шестерк\\S*|шестёрк\\S*|продажн\\S*|гнил\\S*|крыс\\S*|псина\\S*|шавк\\S*))|" +
+            "(?:(?:даун\\S*|еблан\\S*|ебан\\S*|пидор\\S*|пидр\\S*|шлюх\\S*|шалав\\S*|сук\\S*|мраз\\S*|хуй\\S*|хуе\\S*|хуи\\S*|бля\\S*|конч\\S*|уеб\\S*|уёб\\S*|гандон\\S*|гондон\\S*|чмо\\S*|лох\\S*|тварь\\S*|дебил\\S*|идиот\\S*|мудак\\S*|клоун\\S*|бездар\\S*|сос\\S*|туп\\S*|позор\\S*|слаб\\S*|нищ\\S*|бомж\\S*|подсос\\S*|шестерк\\S*|шестёрк\\S*|продажн\\S*|гнил\\S*|крыс\\S*|псина\\S*|шавк\\S*).*?" +
+            "\\b(?:модер\\S*|хелпер\\S*|админ\\S*|куратор\\S*|персонал\\S*|стафф\\S*|staff|moder\\S*|helper\\S*|admin\\S*)\\b)",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -307,33 +463,45 @@ public class AutoModerClient implements ClientModInitializer {
     );
 
     private static final Pattern FAMILY_INSULT_63 = Pattern.compile(
-            "(?:\\b(?:мам\\S*|мать|матер\\S*|мамаш\\S*|мамку|маму|маме|мамы|мама|матери|батя\\S*|бат[юеи]\\S*|отц\\S*|отец|пап[ауеы]\\S*|папаш\\S*|сестр\\S*|брат\\S*|родн\\S*|семь\\S*|дед\\S*|бабк\\S*|бабуш\\S*|родител\\S*|т[её]щ\\S*|отчим\\S*|мачех\\S*|сын\\S*|доч\\S*)\\b.*?" +
-            "(?:еб\\S*|ёб\\S*|трах\\S*|пидор\\S*|пидр\\S*|шлюх\\S*|сук\\S*|суч\\S*|мраз\\S*|хуй\\S*|хуе\\S*|хуё\\S*|хуи\\S*|бля\\S*|сос\\S*|сдох\\S*|умер\\S*|умр\\S*|подох\\S*|конч\\S*|уеб\\S*|уёб\\S*|гандон\\S*|гондон\\S*|шмар\\S*|шалав\\S*|даун\\S*|чмо\\S*|лох\\S*|тварь\\S*|твар\\S*|в\\s*канав\\S*|под\\s*забор\\S*|без\\s*мам\\S*|сирот\\S*|детдом\\S*))|" +
-            "(?:(?:еб\\S*|ёб\\S*|трах\\S*|пидор\\S*|пидр\\S*|шлюх\\S*|сук\\S*|суч\\S*|мраз\\S*|хуй\\S*|хуе\\S*|хуё\\S*|хуи\\S*|бля\\S*|сос\\S*|сдох\\S*|умер\\S*|умр\\S*|подох\\S*|конч\\S*|уеб\\S*|уёб\\S*|гандон\\S*|гондон\\S*|шмар\\S*|шалав\\S*|даун\\S*|чмо\\S*|лох\\S*|тварь\\S*|твар\\S*|в\\s*канав\\S*|под\\s*забор\\S*).*?" +
-            "\\b(?:мам\\S*|мать|матер\\S*|мамаш\\S*|батя\\S*|бат[юеи]\\S*|отц\\S*|отец|пап[ауеы]\\S*|сестр\\S*|брат\\S*|родн\\S*|семь\\S*|дед\\S*|бабк\\S*|бабуш\\S*|родител\\S*|отчим\\S*|мачех\\S*)\\b)|" +
-            "(?:\\b(?:mq|мкью|мкю|мать\\s*ебал|маму\\s*ебал|ебал\\s*мать|ебал\\s*маму|мать\\s*в\\s*канаве|без\\s*матери|сын\\s*шлюхи|сын\\s*шалавы|сын\\s*бляди|сын\\s*собаки|сын\\s*говна)\\b)",
+            "(?:\\b(?:мам\\S*|мать|матер\\S*|мамаш\\S*|мамку|маму|маме|мамы|мама|матери|маман\\S*|матуш\\S*|" +
+            "батя\\S*|бат[юеи]\\S*|отц\\S*|отец|пап[ауеы]\\S*|папаш\\S*|пахан\\S*|" +
+            "сестр\\S*|брат\\S*|братиш\\S*|родн\\S*|семь\\S*|дед\\S*|дедуш\\S*|бабк\\S*|бабуш\\S*|" +
+            "родител\\S*|т[её]щ\\S*|свекров\\S*|отчим\\S*|мачех\\S*|сын\\S*|доч\\S*|дочер\\S*|предк\\S*)\\b.*?" +
+            "(?:еб\\S*|ёб\\S*|трах\\S*|пидор\\S*|пидр\\S*|шлюх\\S*|сук\\S*|суч\\S*|мраз\\S*|хуй\\S*|хуе\\S*|хуё\\S*|хуи\\S*|" +
+            "бля\\S*|сос\\S*|сдох\\S*|умер\\S*|умр\\S*|подох\\S*|конч\\S*|уеб\\S*|уёб\\S*|гандон\\S*|гондон\\S*|" +
+            "шмар\\S*|шалав\\S*|даун\\S*|чмо\\S*|лох\\S*|тварь\\S*|твар\\S*|в\\s*канав\\S*|под\\s*забор\\S*|" +
+            "без\\s*мам\\S*|сирот\\S*|детдом\\S*|привет\\s*переда\\S*|привет\\s*скаж\\S*|на\\s*трасс\\S*|на\\s*панел\\S*|обосса\\S*))|" +
+            "(?:(?:еб\\S*|ёб\\S*|трах\\S*|пидор\\S*|пидр\\S*|шлюх\\S*|сук\\S*|суч\\S*|мраз\\S*|хуй\\S*|хуе\\S*|хуё\\S*|хуи\\S*|" +
+            "бля\\S*|сос\\S*|сдох\\S*|умер\\S*|умр\\S*|подох\\S*|конч\\S*|уеб\\S*|уёб\\S*|гандон\\S*|гондон\\S*|" +
+            "шмар\\S*|шалав\\S*|даун\\S*|чмо\\S*|лох\\S*|тварь\\S*|твар\\S*|в\\s*канав\\S*|под\\s*забор\\S*|на\\s*трасс\\S*).*?" +
+            "\\b(?:мам\\S*|мать|матер\\S*|мамаш\\S*|маман\\S*|матуш\\S*|батя\\S*|бат[юеи]\\S*|отц\\S*|отец|пап[ауеы]\\S*|папаш\\S*|пахан\\S*|" +
+            "сестр\\S*|брат\\S*|родн\\S*|семь\\S*|дед\\S*|бабк\\S*|бабуш\\S*|родител\\S*|отчим\\S*|мачех\\S*|предк\\S*)\\b)|" +
+            "(?:\\b(?:mq|мкью|мкю|эмкью|мать\\s*ебал|маму\\s*ебал|ебал\\s*мать|ебал\\s*маму|мать\\s*в\\s*канаве|без\\s*матери|" +
+            "сын\\s*шлюхи|сын\\s*шалавы|сын\\s*бляди|сын\\s*собаки|сын\\s*говна|сын\\s*дерьма|сын\\s*фермера|безмамн\\S*)\\b)",
             Pattern.CASE_INSENSITIVE
     );
 
     private static final Pattern INSULT_HUMILIATION_THREAT_61 = Pattern.compile(
             "\\b(?:" +
-            "даун\\S*|еблан\\S*|ебанат\\S*|ебан\\S*|ебуч\\S*|пидор\\S*|пидр\\S*|пидарас\\S*|педик\\S*|" +
-            "хуесос\\S*|хуисос\\S*|хуйло\\S*|хуил\\S*|хуеплет\\S*|хуеплёт\\S*|" +
+            "даун\\S*|еблан\\S*|ебанат\\S*|ебан\\S*|ебуч\\S*|ебобо\\S*|пидор\\S*|пидр\\S*|пидарас\\S*|педик\\S*|педрил\\S*|" +
+            "хуесос\\S*|хуисос\\S*|хуйло\\S*|хуил\\S*|хуеплет\\S*|хуеплёт\\S*|хуемраз\\S*|" +
             "уеб\\S*|уёб\\S*|уебок\\S*|уёбок\\S*|уебан\\S*|уебищ\\S*|уёбищ\\S*|" +
             "шлюх\\S*|шалав\\S*|шмар\\S*|бляд\\S*|блят\\S*|мраз\\S*|тварь\\S*|твар\\S*|" +
-            "выбляд\\S*|выродок\\S*|гандон\\S*|гондон\\S*|чмо\\S*|чмошник\\S*|чмыр\\S*|" +
-            "долбоеб\\S*|долбоёб\\S*|долбаеб\\S*|долбаёб\\S*|дебил\\S*|дегенерат\\S*|имбецил\\S*|" +
-            "кретин\\S*|идиот\\S*|придурок\\S*|придур\\S*|мудак\\S*|мудил\\S*|мудозвон\\S*|" +
-            "сучар\\S*|сук[аи]\\b|псина\\S*|шавка\\S*|чушк\\S*|чухан\\S*|петух\\S*|петушар\\S*|" +
-            "гавноед\\S*|говноед\\S*|хуеглот\\S*|пиздобол\\S*|залуп\\S*|конч\\S*|" +
-            "опущен\\S*|терпил\\S*|соси\\S*|отсос\\S*|хуй\\s*соси|пошел\\s*нахуй|пошёл\\s*нахуй|иди\\s*нахуй|" +
-            "нищ\\S*|нищеброд\\S*|бездар\\S*|клоун\\S*|лох\\S*|лошар\\S*|бомж\\S*|слит\\S*|попущ\\S*|" +
-            "обоссан\\S*|обосран\\S*|беспомощ\\S*|жалк\\S*|позор\\S*|слабак\\S*|слаб\\S*|рак\\b|ракал\\S*|" +
-            "подсос\\S*|шестерк\\S*|шестёрк\\S*|раб\\b|рабыня\\S*|собака\\s*сутулая|черт\\b|чёрт\\b|" +
-            "сдохни\\S*|подохни\\S*|убью\\S*|убить\\s*тебя|вырежу\\S*|зарежу\\S*|вскройся\\S*|убейся\\S*|" +
-            "найду\\s*тебя|вычислю\\S*|по\\s*айпи\\s*вычислю|жди\\s*докс\\S*|задокс\\S*|доксн\\S*|" +
-            "сватн\\S*|засват\\S*|жди\\s*сват\\S*|взломаю\\S*|снесу\\s*тебе|ебало\\s*разобью|разобью\\s*ебало|" +
-            "зубы\\s*выбью|ноги\\s*переломаю|голову\\s*отрежу|повесься\\S*|захлебнись\\S*" +
+            "выбляд\\S*|выродок\\S*|гандон\\S*|гондон\\S*|чмо\\S*|чмошник\\S*|чмыр\\S*|чмоня\\S*|" +
+            "долбоеб\\S*|долбоёб\\S*|долбаеб\\S*|долбаёб\\S*|дебил\\S*|дегенерат\\S*|имбецил\\S*|аутист\\S*|шизик\\S*|даунич\\S*|" +
+            "кретин\\S*|идиот\\S*|придурок\\S*|придур\\S*|мудак\\S*|мудил\\S*|мудозвон\\S*|мудачь\\S*|" +
+            "сучар\\S*|сук[аи]\\b|сучк\\S*|псина\\S*|шавка\\S*|чушк\\S*|чухан\\S*|петух\\S*|петушар\\S*|кукарек\\S*|" +
+            "гавноед\\S*|говноед\\S*|хуеглот\\S*|пиздобол\\S*|пиздабол\\S*|залуп\\S*|конч\\S*|кончен\\S*|" +
+            "опущен\\S*|терпил\\S*|соси\\S*|отсос\\S*|хуй\\s*соси|пошел\\s*нахуй|пошёл\\s*нахуй|иди\\s*нахуй|нахуй\\s*иди|" +
+            "нищ\\S*|нищеброд\\S*|бездар\\S*|клоун\\S*|лох\\S*|лошар\\S*|бомж\\S*|слит\\S*|попущ\\S*|попущен\\S*|" +
+            "обоссан\\S*|обосран\\S*|беспомощ\\S*|жалк\\S*|позор\\S*|слабак\\S*|слаб\\S*|рак\\b|ракал\\S*|криворук\\S*|" +
+            "подсос\\S*|шестерк\\S*|шестёрк\\S*|раб\\b|рабыня\\S*|собака\\s*сутулая|черт\\b|чёрт\\b|чертил\\S*|чепух\\S*|чепушил\\S*|" +
+            "свин\\S*|свинья\\S*|животное\\b|обезьян\\S*|макак\\S*|осел\\b|осёл\\b|баран\\b|тупиц\\S*|тупорыл\\S*|тупоголов\\S*|" +
+            "гнид\\S*|падаль\\S*|отброс\\S*|мусор\\b|биомусор\\S*|недоразви\\S*|умственно\\s*отстал\\S*|" +
+            "сдохни\\S*|подохни\\S*|убью\\S*|убить\\s*тебя|вырежу\\S*|зарежу\\S*|вскройся\\S*|убейся\\S*|выпили\\S*|" +
+            "найду\\s*тебя|вычислю\\S*|по\\s*айпи\\s*вычислю|жди\\s*докс\\S*|задокс\\S*|доксн\\S*|доксом\\S*|" +
+            "сватн\\S*|засват\\S*|жди\\s*сват\\S*|сватом\\S*|деанон\\S*|задеанон\\S*|взломаю\\S*|снесу\\s*тебе|" +
+            "ебало\\s*разобью|разобью\\s*ебало|зубы\\s*выбью|ноги\\s*переломаю|голову\\s*отрежу|повесься\\S*|захлебнись\\S*" +
             ")\\b",
             Pattern.CASE_INSENSITIVE
     );
@@ -364,10 +532,49 @@ public class AutoModerClient implements ClientModInitializer {
         return config.discordNick.trim();
     }
 
+    static String formatDurationRussian(long totalMs) {
+        long totalMinutes = Math.max(0L, totalMs / 60_000L);
+        long hours = totalMinutes / 60L;
+        long mins = totalMinutes % 60L;
+        return hours + "ч " + mins + "м";
+    }
+
+    static void ensureStatsPeriodCurrent() {
+        LocalDate today = LocalDate.now();
+        String dayStr = today.toString();
+        WeekFields wf = WeekFields.ISO;
+        int weekYear = today.get(wf.weekBasedYear());
+        int weekNum = today.get(wf.weekOfWeekBasedYear());
+        String weekStr = weekYear + "-W" + String.format("%02d", weekNum);
+
+        boolean changed = false;
+        if (!dayStr.equals(config.statsDayKey)) {
+            config.statsDayKey = dayStr;
+            config.dailyMutes = 0;
+            config.dailyBans = 0;
+            config.dailyChecks = 0;
+            config.dailyPlaytimeMs = 0L;
+            changed = true;
+        }
+        if (!weekStr.equals(config.statsWeekKey)) {
+            config.statsWeekKey = weekStr;
+            config.weeklyMutes = 0;
+            config.weeklyBans = 0;
+            config.weeklyChecks = 0;
+            config.weeklyPlaytimeMs = 0L;
+            changed = true;
+        }
+        if (changed) {
+            saveConfig();
+        }
+    }
+
     @Override
     public void onInitializeClient() {
         loadConfig();
+        ensureStatsPeriodCurrent();
         DatabaseManager.verifySavedNickAsync();
+        nextAutoDbSyncMs = System.currentTimeMillis() + 300_000L;
 
         toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.automoder.toggle",
@@ -384,9 +591,73 @@ public class AutoModerClient implements ClientModInitializer {
         ));
 
         registerCommands();
+        registerCommandValidator();
         registerChatListener();
         registerTickListener();
         registerHudRenderer();
+    }
+
+    private void registerCommandValidator() {
+        ClientSendMessageEvents.ALLOW_COMMAND.register(command -> {
+            if (!DatabaseManager.isAuthorized()) return true;
+
+            String trimmed = command.trim();
+            if (trimmed.isEmpty()) return true;
+
+            String[] parts = trimmed.split("\\s+");
+            String rootCmd = parts[0].toLowerCase(Locale.ROOT);
+
+            boolean isPunishCmd = rootCmd.equals("ban") || rootCmd.equals("tempban")
+                    || rootCmd.equals("mute") || rootCmd.equals("tempmute")
+                    || rootCmd.equals("kick") || rootCmd.equals("warn");
+
+            if (!isPunishCmd || parts.length < 2) {
+                return true;
+            }
+
+            long now = System.currentTimeMillis();
+            if (trimmed.equalsIgnoreCase(lastBypassedCommand) && (now - lastBypassPromptMs) <= 5000L) {
+                lastBypassedCommand = "";
+                trackManualCommandStat(rootCmd);
+                return true;
+            }
+
+            String targetNick = parts[1];
+            if (DatabaseManager.isHelper(targetNick)) {
+                lastBypassedCommand = trimmed;
+                lastBypassPromptMs = now;
+                info("§c[Валидатор] §7Игрок §e" + targetNick + " §7числится в базе хелперов! Отправь команду повторно в течение 5 сек., если уверен.");
+                return false;
+            }
+
+            String reasonPart = String.join(" ", Arrays.copyOfRange(parts, 2, parts.length));
+            Matcher ruleM = RULE_NUMBER_EXTRACT.matcher(reasonPart);
+            while (ruleM.find()) {
+                String ruleNum = ruleM.group(1);
+                if (!VALID_SERVER_RULES.contains(ruleNum)) {
+                    lastBypassedCommand = trimmed;
+                    lastBypassPromptMs = now;
+                    info("§c[Валидатор] §7Пункт правил §c" + ruleNum + " §7не найден в регламенте! Исправь или отправь команду повторно в течение 5 сек.");
+                    return false;
+                }
+            }
+
+            trackManualCommandStat(rootCmd);
+            return true;
+        });
+    }
+
+    private static void trackManualCommandStat(String rootCmd) {
+        ensureStatsPeriodCurrent();
+        if (rootCmd.equals("ban") || rootCmd.equals("tempban")) {
+            config.dailyBans++;
+            config.weeklyBans++;
+            saveConfig();
+        } else if (rootCmd.equals("mute") || rootCmd.equals("tempmute")) {
+            config.dailyMutes++;
+            config.weeklyMutes++;
+            saveConfig();
+        }
     }
 
     private void registerCommands() {
@@ -421,9 +692,15 @@ public class AutoModerClient implements ClientModInitializer {
                         int start = Math.max(0, chatViolationLogs.size() - 12);
                         for (int i = start; i < chatViolationLogs.size(); i++) {
                             ChatViolationEntry e = chatViolationLogs.get(i);
-                            MutableText line = Text.literal("§8[" + e.time() + "] §c[" + e.rule() + "] §e" + e.nick() + "§7: §f" + e.snippet() + " §a[/" + e.suggestedCmd() + "]");
-                            line = withSuggestCommand(line, "/" + e.suggestedCmd());
-                            MinecraftClient.getInstance().player.sendMessage(line, false);
+                            if (e.punished) {
+                                String byStr = e.punishedBy.isEmpty() ? "" : " (" + e.punishedBy + ")";
+                                MutableText line = Text.literal("§8[" + e.time + "] §7[" + e.rule + "] " + e.nick + ": " + e.snippet + " §8[Выдано" + byStr + "]");
+                                MinecraftClient.getInstance().player.sendMessage(line, false);
+                            } else {
+                                MutableText line = Text.literal("§8[" + e.time + "] §c[" + e.rule + "] §e" + e.nick + "§7: §f" + e.snippet + " §a[/" + e.suggestedCmd + "]");
+                                line = withSuggestCommand(line, "/" + e.suggestedCmd);
+                                MinecraftClient.getInstance().player.sendMessage(line, false);
+                            }
                         }
                         return 1;
                     })
@@ -431,6 +708,64 @@ public class AutoModerClient implements ClientModInitializer {
                             .executes(ctx -> {
                                 chatViolationLogs.clear();
                                 info("§aЖурнал нарушений чата очищен.");
+                                return 1;
+                            }))
+            );
+
+            dispatcher.register(ClientCommandManager.literal("note")
+                    .then(ClientCommandManager.literal("add")
+                            .then(ClientCommandManager.argument("nick", StringArgumentType.word())
+                                    .then(ClientCommandManager.argument("text", StringArgumentType.greedyString())
+                                            .executes(ctx -> {
+                                                if (!DatabaseManager.isAuthorized()) {
+                                                    info("§cДоступ запрещён.");
+                                                    return 0;
+                                                }
+                                                String nick = StringArgumentType.getString(ctx, "nick");
+                                                String text = StringArgumentType.getString(ctx, "text");
+                                                String author = config.myNick.isBlank() ? "Helper" : config.myNick;
+                                                DatabaseManager.saveSharedNoteAsync(nick, text, author).thenAccept(ok ->
+                                                        MinecraftClient.getInstance().execute(() ->
+                                                                info(ok ? "§aОбщая заметка для §e" + nick + " §aсохранена и видна всем модераторам."
+                                                                        : "§eЗаметка сохранена локально (ошибка отправки в общую БД).")));
+                                                return 1;
+                                            }))))
+                    .then(ClientCommandManager.literal("del")
+                            .then(ClientCommandManager.argument("nick", StringArgumentType.word())
+                                    .executes(ctx -> {
+                                        if (!DatabaseManager.isAuthorized()) {
+                                            info("§cДоступ запрещён.");
+                                            return 0;
+                                        }
+                                        String nick = StringArgumentType.getString(ctx, "nick");
+                                        DatabaseManager.deleteSharedNoteAsync(nick).thenAccept(ok ->
+                                                MinecraftClient.getInstance().execute(() ->
+                                                        info("§aЗаметка по игроку §e" + nick + " §aудалена.")));
+                                        return 1;
+                                    })))
+                    .then(ClientCommandManager.literal("get")
+                            .then(ClientCommandManager.argument("nick", StringArgumentType.word())
+                                    .executes(ctx -> {
+                                        String nick = StringArgumentType.getString(ctx, "nick");
+                                        DatabaseManager.PlayerNote note = DatabaseManager.getNote(nick);
+                                        if (note == null) {
+                                            info("Заметок по игроку §e" + nick + " §7нет.");
+                                        } else {
+                                            info("§6[Заметка] §e" + note.nick() + "§7: §f" + note.text() + " §8(от " + note.author() + ", " + note.updatedAt() + ")");
+                                        }
+                                        return 1;
+                                    })))
+                    .then(ClientCommandManager.literal("list")
+                            .executes(ctx -> {
+                                Collection<DatabaseManager.PlayerNote> notes = DatabaseManager.getAllNotesSnapshot();
+                                if (notes.isEmpty()) {
+                                    info("Общая база заметок пуста.");
+                                    return 1;
+                                }
+                                info("§6Общие заметки по игрокам (" + notes.size() + ")§7:");
+                                for (DatabaseManager.PlayerNote n : notes) {
+                                    info("§e" + n.nick() + "§7: §f" + n.text() + " §8(" + n.author() + ")");
+                                }
                                 return 1;
                             }))
             );
@@ -467,6 +802,42 @@ public class AutoModerClient implements ClientModInitializer {
                                         info("§aДискорд для /ww обновлён: §b" + ds);
                                         return 1;
                                     })))
+                    .then(ClientCommandManager.literal("autodon")
+                            .executes(ctx -> {
+                                config.autoPunishDonators = !config.autoPunishDonators;
+                                saveConfig();
+                                info("Авто-наказания донатерам (эксп.): " + (config.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ"));
+                                return 1;
+                            }))
+                    .then(ClientCommandManager.literal("radar")
+                            .executes(ctx -> {
+                                config.cheatRadarEnabled = !config.cheatRadarEnabled;
+                                saveConfig();
+                                info("Чит-радар над игроками: " + (config.cheatRadarEnabled ? "§aВКЛ" : "§cВЫКЛ"));
+                                return 1;
+                            }))
+                    .then(ClientCommandManager.literal("refresh")
+                            .executes(ctx -> {
+                                info("Синхронизация списка хелперов и заметок...");
+                                DatabaseManager.syncAllAsync().thenRun(() ->
+                                        MinecraftClient.getInstance().execute(() ->
+                                                info("§aБаза обновлена! Хелперов: §e" + DatabaseManager.getHelpersSnapshot().size()
+                                                        + "§a, заметок: §e" + DatabaseManager.getAllNotesSnapshot().size())));
+                                return 1;
+                            }))
+                    .then(ClientCommandManager.literal("stats")
+                            .executes(ctx -> {
+                                ensureStatsPeriodCurrent();
+                                info("§6Статистика за день: §b" + formatDurationRussian(config.dailyPlaytimeMs)
+                                        + " §7| Баны: §c" + config.dailyBans
+                                        + " §7| Муты: §e" + config.dailyMutes
+                                        + " §7| Проверки: §a" + config.dailyChecks);
+                                info("§6Статистика за неделю: §b" + formatDurationRussian(config.weeklyPlaytimeMs)
+                                        + " §7| Баны: §c" + config.weeklyBans
+                                        + " §7| Муты: §e" + config.weeklyMutes
+                                        + " §7| Проверки: §a" + config.weeklyChecks);
+                                return 1;
+                            }))
                     .then(ClientCommandManager.literal("toggle")
                             .executes(ctx -> {
                                 if (!DatabaseManager.isAuthorized()) {
@@ -482,8 +853,8 @@ public class AutoModerClient implements ClientModInitializer {
                             .executes(ctx -> {
                                 info("Доступ: §e" + DatabaseManager.getDetailedStatus()
                                         + " §7| Работа: " + (config.enabled ? "§aВКЛ" : "§cВЫКЛ")
-                                        + " §7| Авто-5.3: " + (config.autoCheck53 ? "§aВКЛ" : "§cВЫКЛ")
-                                        + " §7| ДС: §b" + getDiscordNick());
+                                        + " §7| Авто-Дон: " + (config.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ")
+                                        + " §7| Радар: " + (config.cheatRadarEnabled ? "§aВКЛ" : "§cВЫКЛ"));
                                 return 1;
                             }))
                     .then(ClientCommandManager.literal("db")
@@ -581,7 +952,10 @@ public class AutoModerClient implements ClientModInitializer {
 
     private void registerTickListener() {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            if (client.player == null) return;
+            if (client.player == null || client.world == null) {
+                lastPlaytimeTickMs = 0;
+                return;
+            }
 
             while (menuKey.wasPressed()) {
                 client.setScreen(new AutoModerScreen());
@@ -603,6 +977,30 @@ public class AutoModerClient implements ClientModInitializer {
 
             long now = System.currentTimeMillis();
 
+            ensureStatsPeriodCurrent();
+            if (lastPlaytimeTickMs > 0) {
+                long delta = now - lastPlaytimeTickMs;
+                if (delta > 0 && delta < 5000L) {
+                    config.dailyPlaytimeMs += delta;
+                    config.weeklyPlaytimeMs += delta;
+                    unsavedPlaytimeMs += delta;
+                    if (unsavedPlaytimeMs >= 30_000L) {
+                        unsavedPlaytimeMs = 0L;
+                        saveConfig();
+                    }
+                }
+            }
+            lastPlaytimeTickMs = now;
+
+            if (now >= nextAutoDbSyncMs) {
+                nextAutoDbSyncMs = now + 300_000L;
+                DatabaseManager.syncAllAsync();
+            }
+
+            if (config.cheatRadarEnabled) {
+                tickCheatRadar(client, now);
+            }
+
             if (!actionQueue.isEmpty() && now >= nextActionAllowedMs) {
                 QueuedAction action = actionQueue.poll();
                 if (action != null && client.getNetworkHandler() != null) {
@@ -617,6 +1015,23 @@ public class AutoModerClient implements ClientModInitializer {
 
             tickActiveCheck(client, now);
             checkCompactChatHudSpam(client, now);
+
+            // Таймаут ожидания 2-й строки причины авто-донатора в чате
+            if (pendingChatDonatorHeader != null && now >= pendingChatDonatorHeader.deadlineMs) {
+                PendingChatDonatorHeader h = pendingChatDonatorHeader;
+                pendingChatDonatorHeader = null;
+                startDonatorHistVerification(h.donatorNick, h.victimNick, h.actionType, null, "авто-чат: без причины", h.targetPort, now);
+            }
+
+            // Завершение специальных проверок (5.8 /hist, 5.10 /doninfo, 5.9 /banlist)
+            if (pendingSpecialDonatorCheck != null && now >= pendingSpecialDonatorCheck.deadlineMs) {
+                finalizeSpecialDonatorCheck(now);
+            }
+
+            // Завершение проверки /hist <донатер> перед выдачей наказания
+            if (pendingDonatorHistVerify != null && now >= pendingDonatorHistVerify.deadlineMs) {
+                finalizeDonatorHistVerify();
+            }
 
             if (pendingHist98 != null && now >= pendingHist98.deadlineMs) {
                 PendingHist98 p = pendingHist98;
@@ -668,6 +1083,150 @@ public class AutoModerClient implements ClientModInitializer {
         });
     }
 
+    private void tickCheatRadar(MinecraftClient client, long now) {
+        if (client.world == null || client.player == null) return;
+
+        for (PlayerEntity target : client.world.getPlayers()) {
+            if (target == client.player || target.isSpectator()) continue;
+
+            UUID id = target.getUuid();
+            CheatRadarProfile prof = radarProfiles.computeIfAbsent(id, k -> new CheatRadarProfile());
+            prof.name = target.getName().getString();
+            prof.lastUpdatedMs = now;
+
+            if (target.age % 20 == 0) {
+                prof.reachSuspicion = Math.max(0, prof.reachSuspicion - 2);
+                prof.hitboxSuspicion = Math.max(0, prof.hitboxSuspicion - 2);
+                prof.killauraSuspicion = Math.max(0, prof.killauraSuspicion - 2);
+                prof.akbSuspicion = Math.max(0, prof.akbSuspicion - 2);
+                prof.criticalsSuspicion = Math.max(0, prof.criticalsSuspicion - 2);
+                prof.autoTotemSuspicion = Math.max(0, prof.autoTotemSuspicion - 2);
+                prof.noSlowSuspicion = Math.max(0, prof.noSlowSuspicion - 2);
+                prof.speedSuspicion = Math.max(0, prof.speedSuspicion - 2);
+                prof.scaffoldSuspicion = Math.max(0, prof.scaffoldSuspicion - 2);
+            }
+
+            Vec3d curPos = target.getPos();
+            double horizMove = 0.0;
+            if (prof.lastPos != null) {
+                horizMove = Math.hypot(curPos.x - prof.lastPos.x, curPos.z - prof.lastPos.z);
+            }
+            prof.lastPos = curPos;
+
+            float yaw = target.getYaw();
+            float pitch = target.getPitch();
+            float yawDelta = Math.abs(MathHelper.wrapDegrees(yaw - prof.lastYaw));
+
+            if (target.isOnGround()) {
+                prof.groundYBeforeJump = curPos.y;
+                prof.maxJumpYInAir = curPos.y;
+                prof.wasOnGround = true;
+            } else {
+                if (prof.wasOnGround) {
+                    prof.wasOnGround = false;
+                }
+                if (curPos.y > prof.maxJumpYInAir) {
+                    prof.maxJumpYInAir = curPos.y;
+                }
+            }
+
+            var offhandStack = target.getOffHandStack();
+            boolean hasTotemNow = !offhandStack.isEmpty()
+                    && offhandStack.isOf(net.minecraft.item.Items.TOTEM_OF_UNDYING);
+            if (prof.hadOffhandItem && offhandStack.isEmpty()) {
+                prof.offhandLostMs = now;
+            } else if (!prof.hadOffhandItem && hasTotemNow && (now - prof.offhandLostMs) <= 150L) {
+                if (target.isSprinting() || target.handSwinging || horizMove > 0.12) {
+                    prof.autoTotemSuspicion = Math.min(99, prof.autoTotemSuspicion + 28);
+                }
+            }
+            prof.hadOffhandItem = !offhandStack.isEmpty();
+
+            if (target.isUsingItem() && target.getItemUseTime() > 4 && target.isOnGround() && target.hurtTime == 0) {
+                if (horizMove > 0.235) {
+                    prof.noSlowSuspicion = Math.min(99, prof.noSlowSuspicion + 8);
+                }
+            }
+
+            if (target.isOnGround() && !target.isGliding() && target.hurtTime == 0 && horizMove < 1.5) {
+                int speedAmp = 0;
+                var speedEffect = target.getStatusEffect(net.minecraft.entity.effect.StatusEffects.SPEED);
+                if (speedEffect != null) {
+                    speedAmp = speedEffect.getAmplifier() + 1;
+                }
+                double maxLegitGroundSpeed = 0.31 + (speedAmp * 0.065);
+                if (horizMove > maxLegitGroundSpeed) {
+                    prof.speedSuspicion = Math.min(99, prof.speedSuspicion + 9);
+                }
+            }
+
+            if (target.handSwinging && target.handSwingTicks == 1) {
+                prof.lastSwingMs = now;
+
+                if (pitch > 68.0f && horizMove > 0.21 && !target.isSneaking()) {
+                    prof.scaffoldSuspicion = Math.min(99, prof.scaffoldSuspicion + 14);
+                }
+
+                PlayerEntity nearestVictim = null;
+                double nearestDist = 99.0;
+                for (PlayerEntity other : client.world.getPlayers()) {
+                    if (other == target || other.isSpectator()) continue;
+                    double d = target.distanceTo(other);
+                    if (d < nearestDist) {
+                        nearestDist = d;
+                        nearestVictim = other;
+                    }
+                }
+
+                if (nearestVictim != null && nearestDist <= 6.2) {
+                    Vec3d eyePos = target.getEyePos();
+                    Vec3d targetCenter = nearestVictim.getBoundingBox().getCenter();
+                    Vec3d toTarget = targetCenter.subtract(eyePos).normalize();
+                    Vec3d lookVec = target.getRotationVec(1.0f).normalize();
+                    double dot = MathHelper.clamp(lookVec.dotProduct(toTarget), -1.0, 1.0);
+                    double angleDeg = Math.toDegrees(Math.acos(dot));
+
+                    if (yawDelta > 65.0f && angleDeg < 18.0) {
+                        prof.killauraSuspicion = Math.min(99, prof.killauraSuspicion + 18);
+                    }
+                    if (angleDeg > 52.0 && nearestDist < 4.5) {
+                        prof.killauraSuspicion = Math.min(99, prof.killauraSuspicion + 15);
+                        prof.hitboxSuspicion = Math.min(99, prof.hitboxSuspicion + 14);
+                    } else if (angleDeg > 28.0 && angleDeg <= 52.0 && nearestDist < 4.2) {
+                        prof.hitboxSuspicion = Math.min(99, prof.hitboxSuspicion + 10);
+                    }
+
+                    if (nearestDist > 3.35 && nearestDist <= 5.8 && angleDeg < 35.0) {
+                        prof.reachSuspicion = Math.min(99, prof.reachSuspicion + (nearestDist > 3.8 ? 18 : 11));
+                    }
+
+                    double jumpHeight = prof.maxJumpYInAir - prof.groundYBeforeJump;
+                    if (!target.isOnGround() && target.getVelocity().y < 0 && jumpHeight > 0.02 && jumpHeight < 0.28) {
+                        prof.criticalsSuspicion = Math.min(99, prof.criticalsSuspicion + 16);
+                    }
+                }
+            }
+
+            if (target.hurtTime == 9 && prof.lastHurtTime < 9) {
+                prof.lastHurtMs = now;
+                prof.hurtKnockbackEvaluated = false;
+            } else if (!prof.hurtKnockbackEvaluated && (now - prof.lastHurtMs) >= 120L) {
+                prof.hurtKnockbackEvaluated = true;
+                Vec3d curVel = target.getVelocity();
+                double horizSpeed = Math.hypot(curVel.x, curVel.z);
+                if (target.isOnGround() && horizSpeed < 0.045) {
+                    prof.akbSuspicion = Math.min(99, prof.akbSuspicion + 16);
+                }
+            }
+
+            prof.lastYaw = yaw;
+            prof.lastPitch = pitch;
+            prof.lastHurtTime = target.hurtTime;
+        }
+
+        radarProfiles.entrySet().removeIf(e -> (now - e.getValue().lastUpdatedMs) > 15_000L);
+    }
+
     private void tickActiveCheck(MinecraftClient client, long now) {
         ActiveCheckSession session = activeCheck;
         if (session == null) return;
@@ -697,7 +1256,7 @@ public class AutoModerClient implements ClientModInitializer {
         }
     }
 
-    private static java.lang.reflect.Field cachedChatMessagesField = null;
+    private static Field cachedChatMessagesField = null;
     private static boolean chatFieldSearched = false;
 
     private void checkCompactChatHudSpam(MinecraftClient client, long now) {
@@ -709,7 +1268,7 @@ public class AutoModerClient implements ClientModInitializer {
         try {
             if (!chatFieldSearched) {
                 chatFieldSearched = true;
-                for (java.lang.reflect.Field f : chatHud.getClass().getDeclaredFields()) {
+                for (Field f : chatHud.getClass().getDeclaredFields()) {
                     if (List.class.isAssignableFrom(f.getType())) {
                         f.setAccessible(true);
                         Object val = f.get(chatHud);
@@ -721,7 +1280,6 @@ public class AutoModerClient implements ClientModInitializer {
                                 break;
                             }
                         } else if (cachedChatMessagesField == null) {
-                            // Берём последний List<?> в ChatHud (в 1.21 это visibleMessages)
                             cachedChatMessagesField = f;
                         }
                     }
@@ -798,6 +1356,13 @@ public class AutoModerClient implements ClientModInitializer {
 
             long now = System.currentTimeMillis();
 
+            markAlreadyPunishedInQq(raw);
+
+            Matcher joinM = JOIN_MSG_PATTERN.matcher(raw);
+            if (joinM.find()) {
+                notifyNoteIfPresent(joinM.group(1), now);
+            }
+
             if (activeCheck != null && activeCheck.playerOffline && !activeCheck.twoMinPromptTriggered) {
                 if (handleSeenResponseForCheck(raw, now)) {
                     return;
@@ -805,6 +1370,27 @@ public class AutoModerClient implements ClientModInitializer {
             }
 
             if (!config.enabled) return;
+
+            // 1. Обработка ответа /hist <донатер> перед выдачей наказания
+            if (pendingDonatorHistVerify != null) {
+                if (handleDonatorHistVerifyChatLine(raw, now)) {
+                    return;
+                }
+            }
+
+            // 2. Обработка ответов на специальные проверки авто-донатора (5.8 /hist, 5.10 /doninfo, 5.9 /banlist)
+            if (pendingSpecialDonatorCheck != null) {
+                if (handleSpecialDonatorChatResponse(raw, now)) {
+                    return;
+                }
+            }
+
+            // 3. Экспериментальная авто-выдача наказаний донатерам из сообщений чата и листов
+            if (config.autoPunishDonators) {
+                if (tryHandleIncomingChatOrListDonatorPunish(raw, now)) {
+                    return;
+                }
+            }
 
             if (pendingHist98 != null) {
                 if (handleHist98ChatLine(raw)) {
@@ -842,6 +1428,7 @@ public class AutoModerClient implements ClientModInitializer {
                 lastScannedBannedNicks.clear();
                 lastScannedAltsMs = now;
                 altsBatchEvaluated = false;
+                notifyNoteIfPresent(lastScannedAltsTarget, now);
                 return;
             }
 
@@ -872,11 +1459,541 @@ public class AutoModerClient implements ClientModInitializer {
                     return;
                 }
 
+                notifyNoteIfPresent(sender, now);
+
                 if (!DatabaseManager.isHelper(sender) && !sender.equalsIgnoreCase(config.myNick)) {
                     scanChatForLogOnly(sender, content, now);
                 }
             }
         });
+    }
+
+    // --- Экспериментальная логика авто-проверки и наказания донатеров (чат + листы + /doninfo + /hist) ---
+
+    private boolean isAutoDonatorAlreadyHandledRecently(String donatorNick, String victimNick, long now) {
+        String key = donatorNick.toLowerCase(Locale.ROOT) + "|" + victimNick.toLowerCase(Locale.ROOT);
+        Long ts = recentAutoDonatorHandledMs.get(key);
+        return ts != null && (now - ts) < 15_000L;
+    }
+
+    private void markAutoDonatorHandled(String donatorNick, String victimNick, long now) {
+        String key = donatorNick.toLowerCase(Locale.ROOT) + "|" + victimNick.toLowerCase(Locale.ROOT);
+        recentAutoDonatorHandledMs.put(key, now);
+        recentAutoDonatorHandledMs.entrySet().removeIf(e -> (now - e.getValue()) > 30_000L);
+    }
+
+    private boolean tryHandleIncomingChatOrListDonatorPunish(String raw, long now) {
+        String port = extractServerPort(raw);
+
+        // 1. Если ждём 2-ю строку с "Причина: ..." для только что пойманного заголовка
+        if (pendingChatDonatorHeader != null && now < pendingChatDonatorHeader.deadlineMs) {
+            Matcher reasonOnlyM = DONATOR_REASON_PATTERN.matcher(raw);
+            Matcher headerCheckM = PUNISH_HEADER_PATTERN.matcher(raw);
+            if (reasonOnlyM.find() && !headerCheckM.find()) {
+                PendingChatDonatorHeader h = pendingChatDonatorHeader;
+                pendingChatDonatorHeader = null;
+                String finalPort = port != null ? port : h.targetPort;
+                String reason = cleanReasonText(reasonOnlyM.group(1));
+                markAutoDonatorHandled(h.donatorNick, h.victimNick, now);
+                routeDonatorPunishmentWithSpecialChecks(h.donatorNick, h.victimNick, h.actionType, reason, finalPort, now);
+                return true;
+            }
+        }
+
+        // 2. Поиск стандартного объявления в чате "<victim> был забанен/замучен/кикнут/предупреждён <Роль> <donator>"
+        Matcher headerM = PUNISH_HEADER_PATTERN.matcher(raw);
+        if (headerM.find()) {
+            String victimNick = headerM.group(1).trim();
+            DonatorActionType actionType = DonatorActionType.fromRussianVerb(headerM.group(2));
+            String issuerRole = headerM.group(3).toLowerCase(Locale.ROOT);
+            String issuerNick = headerM.group(4).trim();
+
+            if (isStaffRole(issuerRole)
+                    || DatabaseManager.isHelper(issuerNick)
+                    || issuerNick.equalsIgnoreCase(config.myNick)) {
+                return false;
+            }
+
+            if (isAutoDonatorAlreadyHandledRecently(issuerNick, victimNick, now)) {
+                return false;
+            }
+
+            Matcher inlineReasonM = DONATOR_REASON_PATTERN.matcher(raw);
+            if (inlineReasonM.find()) {
+                pendingChatDonatorHeader = null;
+                String reason = cleanReasonText(inlineReasonM.group(1));
+                markAutoDonatorHandled(issuerNick, victimNick, now);
+                routeDonatorPunishmentWithSpecialChecks(issuerNick, victimNick, actionType, reason, port, now);
+                return true;
+            }
+
+            pendingChatDonatorHeader = new PendingChatDonatorHeader(issuerNick, victimNick, actionType, port, now + 1500L);
+            return true;
+        }
+
+        // 3. Поиск строк из листов наказаний (/banlist, /mutelist, /kicklist, /warnlist)
+        String lower = raw.toLowerCase(Locale.ROOT);
+        if (lower.contains("забанен") || lower.contains("забанил")
+                || lower.contains("замучен") || lower.contains("замутил")
+                || lower.contains("кикнут") || lower.contains("кикнул")
+                || lower.contains("предупрежд") || lower.contains("предупредил")) {
+
+            DonatorActionType actionType = null;
+            String issuerRole = "";
+            String issuerNick = null;
+            String victimNick = null;
+            int matchEnd = 0;
+
+            Matcher passiveM = LIST_PASSIVE_PATTERN.matcher(raw);
+            if (passiveM.find()) {
+                victimNick = passiveM.group(1).trim();
+                actionType = DonatorActionType.fromRussianVerb(passiveM.group(2));
+                issuerRole = passiveM.group(3) != null ? passiveM.group(3).toLowerCase(Locale.ROOT) : "";
+                issuerNick = passiveM.group(4).trim();
+                matchEnd = passiveM.end();
+            } else {
+                Matcher activeM = LIST_ACTIVE_PATTERN.matcher(raw);
+                if (activeM.find()) {
+                    issuerRole = activeM.group(1) != null ? activeM.group(1).toLowerCase(Locale.ROOT) : "";
+                    issuerNick = activeM.group(2).trim();
+                    actionType = DonatorActionType.fromRussianVerb(activeM.group(3));
+                    victimNick = activeM.group(4).trim();
+                    matchEnd = activeM.end();
+                }
+            }
+
+            if (actionType != null && issuerNick != null && !issuerNick.isEmpty() && victimNick != null) {
+                if (isStaffRole(issuerRole)
+                        || DatabaseManager.isHelper(issuerNick)
+                        || issuerNick.equalsIgnoreCase(config.myNick)) {
+                    return false;
+                }
+
+                if (isAutoDonatorAlreadyHandledRecently(issuerNick, victimNick, now)) {
+                    return false;
+                }
+
+                // Не перехватываем строки, которые являются ответом на нашу же команду /hist
+                if (pendingDonatorHistVerify != null || pendingSpecialDonatorCheck != null) {
+                    return false;
+                }
+
+                String reason = "";
+                Matcher reasonM = DONATOR_REASON_PATTERN.matcher(raw);
+                if (reasonM.find()) {
+                    reason = cleanReasonText(reasonM.group(1));
+                } else {
+                    String tail = raw.substring(matchEnd)
+                            .replaceFirst("^[\\s|\\-–—:()\\[\\]]+", "")
+                            .replaceFirst("[)\\]]+$", "")
+                            .trim();
+                    if (!tail.isEmpty()
+                            && !tail.toLowerCase(Locale.ROOT).startsWith("время")
+                            && !tail.toLowerCase(Locale.ROOT).startsWith("дата")
+                            && !tail.toLowerCase(Locale.ROOT).startsWith("сервер")) {
+                        reason = cleanReasonText(tail);
+                    }
+                }
+
+                markAutoDonatorHandled(issuerNick, victimNick, now);
+                if (reason.isEmpty()) {
+                    startDonatorHistVerification(issuerNick, victimNick, actionType, null, "из листа (без причины)", port, now);
+                } else {
+                    routeDonatorPunishmentWithSpecialChecks(issuerNick, victimNick, actionType, reason, port, now);
+                }
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void routeDonatorPunishmentWithSpecialChecks(String donatorNick, String victimNick, DonatorActionType actionType, String reason, String targetPort, long now) {
+        String lowerReason = reason.toLowerCase(Locale.ROOT).trim();
+
+        if (actionType == DonatorActionType.BAN) {
+            // 1. Причина: 5.8 / 5.8 ип / помеха / помеха в рг -> проверка /hist пострадавшего
+            if (isRule58OrInterferenceReason(lowerReason)) {
+                if (pendingSpecialDonatorCheck != null) return;
+                pendingSpecialDonatorCheck = new PendingSpecialDonatorCheck(
+                        SpecialCheckMode.HIST_58_INTERFERENCE,
+                        donatorNick,
+                        victimNick,
+                        reason,
+                        targetPort,
+                        now + 2600L
+                );
+                info("§e[Авто-Дон] §7Бан по §e" + reason + " §7от §e" + donatorNick + "§7 → проверяю §b/hist " + victimNick + " §7(наличие /warn и /kick)...");
+                enqueueCommand("hist " + victimNick);
+                return;
+            }
+
+            // 2. Причина: трапер / трапки / 5.10 -> проверка доната пострадавшего через /doninfo <ник>
+            if (isRule510OrTrapperReason(lowerReason)) {
+                if (pendingSpecialDonatorCheck != null) return;
+                pendingSpecialDonatorCheck = new PendingSpecialDonatorCheck(
+                        SpecialCheckMode.DONINFO_510_TRAPPER,
+                        donatorNick,
+                        victimNick,
+                        reason,
+                        targetPort,
+                        now + 2600L
+                );
+                info("§e[Авто-Дон] §7Бан по §e" + reason + " §7от §e" + donatorNick + "§7 → проверяю донат через §b/doninfo " + victimNick + "§7...");
+                enqueueCommand("doninfo " + victimNick);
+                return;
+            }
+
+            // 3. Причина: 5.9 -> открываем /banlist и проверяем порт (surv-1, surv-4, surv-5, surv-7 -> 5.12)
+            if (isRule59Reason(lowerReason)) {
+                if (targetPort != null) {
+                    if (FORBIDDEN_59_BAN_PORTS.contains(targetPort)) {
+                        startDonatorHistVerification(donatorNick, victimNick, DonatorActionType.BAN, null, "бан по 5.9 на запрещённом порту " + targetPort, targetPort, now);
+                    } else {
+                        info("§a[Авто-Дон] §7Бан по 5.9 выдан на разрешённом порту §b" + targetPort + "§7.");
+                    }
+                    return;
+                }
+
+                if (pendingSpecialDonatorCheck != null) return;
+                pendingSpecialDonatorCheck = new PendingSpecialDonatorCheck(
+                        SpecialCheckMode.BANLIST_59_PORT,
+                        donatorNick,
+                        victimNick,
+                        reason,
+                        null,
+                        now + 2800L
+                );
+                info("§e[Авто-Дон] §7Бан по §e5.9 §7от §e" + donatorNick + "§7 → проверяю порт в §b/banlist§7...");
+                enqueueCommand("banlist");
+                return;
+            }
+        }
+
+        // Стандартная проверка всех остальных причин и запрещённых пунктов правил
+        evaluateDonatorReasonForAutoMode(donatorNick, victimNick, actionType, reason, targetPort, now);
+    }
+
+    private void evaluateDonatorReasonForAutoMode(String donatorNick, String victimNick, DonatorActionType actionType, String reason, String targetPort, long now) {
+        if (reason.isEmpty()) {
+            startDonatorHistVerification(donatorNick, victimNick, actionType, null, "пустая причина", targetPort, now);
+            return;
+        }
+
+        if (checkAndPunishRuleViolation(donatorNick, reason, true, targetPort)) {
+            enqueueRevokePunishment(victimNick, actionType, targetPort);
+            return;
+        }
+
+        Matcher ruleMatcher = RULE_NUMBER_EXTRACT.matcher(reason);
+        boolean foundAnyRuleNumber = false;
+        while (ruleMatcher.find()) {
+            foundAnyRuleNumber = true;
+            String ruleNum = ruleMatcher.group(1);
+            if (actionType.forbiddenRules.contains(ruleNum)) {
+                startDonatorHistVerification(donatorNick, victimNick, actionType, null, "запрещённый пункт " + ruleNum + " для этого типа наказания", targetPort, now);
+                return;
+            }
+        }
+
+        if (foundAnyRuleNumber) {
+            info("§a[Авто-Дон] §7Пункт правила в причине «§e" + reason + "§7» допустим — бан для §e" + donatorNick + "§7 не требуется.");
+            return;
+        }
+
+        if (VALID_WORD_REASONS.matcher(reason).matches()) {
+            info("§a[Авто-Дон] §7Причина «§e" + reason + "§7» корректна — бан для §e" + donatorNick + "§7 не требуется.");
+            return;
+        }
+
+        startDonatorHistVerification(donatorNick, victimNick, actionType, null, "некорректная причина «" + reason + "»", targetPort, now);
+    }
+
+    // Шаг финальной проверки /hist <донатер>: убеждаемся, что донатера ещё не наказали за это нарушение
+    private void startDonatorHistVerification(String donatorNick, String victimNick, DonatorActionType actionType, String overrideRuleWithDetails, String details, String targetPort, long now) {
+        if (pendingDonatorHistVerify != null) {
+            return;
+        }
+        pendingDonatorHistVerify = new PendingDonatorHistVerify(
+                donatorNick,
+                victimNick,
+                actionType,
+                overrideRuleWithDetails,
+                details,
+                targetPort,
+                now + 2400L
+        );
+        info("§e[Авто-Дон] §7Проверяю §b/hist " + donatorNick + " §7перед выдачей наказания...");
+        enqueueCommand("hist " + donatorNick);
+    }
+
+    private boolean handleDonatorHistVerifyChatLine(String raw, long now) {
+        PendingDonatorHistVerify v = pendingDonatorHistVerify;
+        if (v == null) return false;
+
+        String lower = raw.toLowerCase(Locale.ROOT);
+        String donatorLower = v.donatorNick.toLowerCase(Locale.ROOT);
+
+        if (lower.contains("история наказаний") || lower.contains("наказания игрока")) {
+            if (lower.contains(donatorLower)) {
+                v.headerSeen = true;
+                v.deadlineMs = now + 750L;
+            }
+            return true;
+        }
+
+        if (lower.contains(donatorLower) || v.headerSeen) {
+            // Проверяем, не выдавали ли донатеру уже наказание по 5.12 / 5.13 / 5.14 / 5.15
+            if (DONATOR_PUNISH_RULE_PATTERN.matcher(raw).find()
+                    && (lower.contains("забанен") || lower.contains("забанил") || lower.contains("бан"))) {
+                v.alreadyPunished = true;
+                v.existingPunishInfo = raw.length() > 60 ? raw.substring(0, 59) + "…" : raw;
+                finalizeDonatorHistVerify();
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private void finalizeDonatorHistVerify() {
+        PendingDonatorHistVerify v = pendingDonatorHistVerify;
+        pendingDonatorHistVerify = null;
+        if (v == null) return;
+
+        if (v.alreadyPunished) {
+            info("§a[Авто-Дон] §7В §b/hist " + v.donatorNick + " §7уже найдено наказание (5.12–5.15) — повторная выдача отменена.");
+            return;
+        }
+
+        if (v.overrideRuleWithDetails != null && !v.overrideRuleWithDetails.isEmpty()) {
+            String portSuffix = (v.targetPort != null && !v.targetPort.isEmpty()) ? " server:" + v.targetPort : "";
+            String banCmd = "ban " + v.donatorNick + " " + v.actionType.duration + " " + v.overrideRuleWithDetails + portSuffix;
+            info("§c[Авто-Дон] §e" + v.donatorNick + " §7(" + v.details + ") → §c/" + banCmd);
+            recordActionLog(v.donatorNick, v.overrideRuleWithDetails, "/" + banCmd);
+            enqueueCommand(banCmd);
+            enqueueRevokePunishment(v.victimNick, v.actionType, v.targetPort);
+        } else {
+            issueDonatorPunishment(v.donatorNick, v.victimNick, v.actionType, v.details, v.targetPort);
+        }
+    }
+
+    private static boolean isRule58OrInterferenceReason(String lowerReason) {
+        return lowerReason.matches(".*(?<![\\d.])5\\.8(?![\\d.]).*")
+                || lowerReason.contains("помех");
+    }
+
+    private static boolean isRule510OrTrapperReason(String lowerReason) {
+        return lowerReason.matches(".*(?<![\\d.])5\\.10(?![\\d.]).*")
+                || lowerReason.contains("трапер")
+                || lowerReason.contains("трапк");
+    }
+
+    private static boolean isRule59Reason(String lowerReason) {
+        return lowerReason.matches(".*(?<![\\d.])5\\.9(?![\\d.]).*");
+    }
+
+    private static boolean isCreativeOrHigherRank(String rankRaw) {
+        String r = rankRaw.toLowerCase(Locale.ROOT).trim();
+        if (r.isEmpty() || r.contains("игрок") || r.contains("default")
+                || r.contains("вип") || r.equals("vip")
+                || r.contains("премиум") || r.equals("premium")
+                || r.contains("нет") || r.contains("отсутствует")) {
+            return false;
+        }
+        return true;
+    }
+
+    private boolean handleSpecialDonatorChatResponse(String raw, long now) {
+        PendingSpecialDonatorCheck check = pendingSpecialDonatorCheck;
+        if (check == null) return false;
+
+        String lower = raw.toLowerCase(Locale.ROOT);
+        String victimLower = check.victimNick.toLowerCase(Locale.ROOT);
+        String donatorLower = check.donatorNick.toLowerCase(Locale.ROOT);
+
+        if (check.mode == SpecialCheckMode.HIST_58_INTERFERENCE) {
+            if (lower.contains("история наказаний") || lower.contains("наказания игрока")) {
+                if (lower.contains(victimLower)) {
+                    check.deadlineMs = now + 750L;
+                }
+                return true;
+            }
+
+            if (lower.contains(donatorLower) || lower.contains("5.8") || lower.contains("помех")) {
+                if (lower.contains("предупрежд") || lower.contains("варн") || lower.contains("warn")) {
+                    check.hasWarn = true;
+                    check.deadlineMs = now + 650L;
+                }
+                if (lower.contains("кик") || lower.contains("kick")) {
+                    check.hasKick = true;
+                    check.deadlineMs = now + 650L;
+                }
+            }
+            return false;
+        }
+
+        if (check.mode == SpecialCheckMode.DONINFO_510_TRAPPER) {
+            // Парсим ответ команды /doninfo <ник>
+            Matcher donLabelM = Pattern.compile(
+                    "(?:Донат|Привилегия|Группа|Ранг)[:\\s]+([А-Яа-яЁёA-Za-z0-9_\\-]+)",
+                    Pattern.CASE_INSENSITIVE
+            ).matcher(raw);
+
+            if (donLabelM.find()) {
+                String rank = donLabelM.group(1);
+                pendingSpecialDonatorCheck = null;
+                if (isCreativeOrHigherRank(rank)) {
+                    info("§a[Авто-Дон] §7По /doninfo у §e" + check.victimNick + " §7донат §b" + rank + " §7(Креатив и выше) — бан по 5.10/трапер разрешён.");
+                } else {
+                    info("§c[Авто-Дон] §7По /doninfo у §e" + check.victimNick + " §7статус §e" + rank + " §7(Игрок/Вип/Премиум) — бан запрещён!");
+                    startDonatorHistVerification(check.donatorNick, check.victimNick, DonatorActionType.BAN, null, "бан 5.10/трапер (" + rank + ")", check.initialPort, now);
+                }
+                return true;
+            }
+
+            if (lower.contains(victimLower)) {
+                if (lower.contains("не найден") || lower.contains("нет доната") || lower.contains("без доната") || lower.contains("отсутствует")) {
+                    pendingSpecialDonatorCheck = null;
+                    startDonatorHistVerification(check.donatorNick, check.victimNick, DonatorActionType.BAN, null, "бан 5.10/трапер (Игрок)", check.initialPort, now);
+                    return true;
+                }
+
+                // Формат "<Ник> - <Донат>" или "<Донат> <Ник>"
+                String[] tokens = raw.replaceAll("[\\[\\]:,»⇨\\-–—]", " ").trim().split("\\s+");
+                for (int i = 0; i < tokens.length; i++) {
+                    if (tokens[i].equalsIgnoreCase(check.victimNick)) {
+                        String candidate = null;
+                        if (i + 1 < tokens.length) {
+                            candidate = tokens[i + 1];
+                        } else if (i > 0 && !tokens[i - 1].equalsIgnoreCase("Игрок") && !tokens[i - 1].equalsIgnoreCase("Ник")) {
+                            candidate = tokens[i - 1];
+                        }
+                        if (candidate != null && !candidate.isEmpty()) {
+                            pendingSpecialDonatorCheck = null;
+                            if (isCreativeOrHigherRank(candidate)) {
+                                info("§a[Авто-Дон] §7По /doninfo у §e" + check.victimNick + " §7донат §b" + candidate + " §7— бан разрешён.");
+                            } else {
+                                startDonatorHistVerification(check.donatorNick, check.victimNick, DonatorActionType.BAN, null, "бан 5.10/трапер (" + candidate + ")", check.initialPort, now);
+                            }
+                            return true;
+                        }
+                    }
+                }
+            }
+            return false;
+        }
+
+        if (check.mode == SpecialCheckMode.BANLIST_59_PORT) {
+            if (lower.contains(victimLower) || lower.contains(donatorLower)) {
+                String port = extractServerPort(raw);
+                if (port != null) {
+                    check.detectedPort59 = port;
+                    finalizeSpecialDonatorCheck(now);
+                    return true;
+                }
+                check.deadlineMs = now + 700L;
+            } else if (check.detectedPort59 == null && raw.contains("surv-")) {
+                String port = extractServerPort(raw);
+                if (port != null) {
+                    check.detectedPort59 = port;
+                }
+            }
+            return false;
+        }
+
+        return false;
+    }
+
+    private void finalizeSpecialDonatorCheck(long now) {
+        PendingSpecialDonatorCheck check = pendingSpecialDonatorCheck;
+        pendingSpecialDonatorCheck = null;
+        if (check == null) return;
+
+        if (check.mode == SpecialCheckMode.HIST_58_INTERFERENCE) {
+            if (check.hasWarn && check.hasKick) {
+                info("§a[Авто-Дон] §7У §e" + check.victimNick + " §7в /hist найдены и /warn, и /kick от §e" + check.donatorNick + " §7— бан по §e" + check.reason + " §7корректен.");
+                return;
+            }
+
+            String suffix;
+            if (!check.hasWarn && !check.hasKick) {
+                suffix = "5.12[не было /warn /kick]";
+            } else if (!check.hasWarn) {
+                suffix = "5.12[не было /warn]";
+            } else {
+                suffix = "5.12[не было /kick]";
+            }
+
+            startDonatorHistVerification(
+                    check.donatorNick,
+                    check.victimNick,
+                    DonatorActionType.BAN,
+                    suffix,
+                    "бан по " + check.reason + " без предупреждений",
+                    check.initialPort,
+                    now
+            );
+            return;
+        }
+
+        if (check.mode == SpecialCheckMode.DONINFO_510_TRAPPER) {
+            startDonatorHistVerification(check.donatorNick, check.victimNick, DonatorActionType.BAN, null, "бан 5.10/трапер (Игрок)", check.initialPort, now);
+            return;
+        }
+
+        if (check.mode == SpecialCheckMode.BANLIST_59_PORT) {
+            String port = check.detectedPort59;
+            if (port != null && FORBIDDEN_59_BAN_PORTS.contains(port)) {
+                startDonatorHistVerification(check.donatorNick, check.victimNick, DonatorActionType.BAN, null, "бан по 5.9 на запрещённом порту " + port, port, now);
+            } else if (port != null) {
+                info("§a[Авто-Дон] §7В /banlist бан по 5.9 выдан на разрешённом порту §b" + port + "§7.");
+            } else {
+                info("§7[Авто-Дон] Не удалось определить порт бана по 5.9 для §e" + check.victimNick + " §7в /banlist.");
+            }
+        }
+    }
+
+    private void notifyNoteIfPresent(String nick, long now) {
+        if (nick == null || nick.isBlank()) return;
+        DatabaseManager.PlayerNote note = DatabaseManager.getNote(nick);
+        if (note == null) return;
+
+        String key = nick.toLowerCase(Locale.ROOT);
+        Long lastAlert = noteAlertCooldownMs.get(key);
+        if (lastAlert != null && (now - lastAlert) < 180_000L) {
+            return;
+        }
+        noteAlertCooldownMs.put(key, now);
+        info("§6[Заметка] §e" + note.nick() + "§7: §f" + note.text() + " §8(от " + note.author() + ")");
+    }
+
+    private void markAlreadyPunishedInQq(String raw) {
+        if (chatViolationLogs.isEmpty()) return;
+
+        String victim = null;
+        String staff = "";
+
+        Matcher passiveM = LIST_PASSIVE_PATTERN.matcher(raw);
+        if (passiveM.find()) {
+            victim = passiveM.group(1);
+            staff = passiveM.group(4) != null ? passiveM.group(4) : "";
+        } else {
+            Matcher activeM = LIST_ACTIVE_PATTERN.matcher(raw);
+            if (activeM.find()) {
+                staff = activeM.group(2) != null ? activeM.group(2) : "";
+                victim = activeM.group(4);
+            }
+        }
+
+        if (victim == null || victim.isEmpty()) return;
+
+        for (ChatViolationEntry entry : chatViolationLogs) {
+            if (!entry.punished && entry.nick.equalsIgnoreCase(victim)) {
+                entry.punished = true;
+                entry.punishedBy = staff;
+            }
+        }
     }
 
     private static boolean isPlayerOnline(String nick) {
@@ -1493,29 +2610,57 @@ public class AutoModerClient implements ClientModInitializer {
         enqueueCommand(fullCmd);
     }
 
+    private static String normalizeAntiBypassForLogs(String input) {
+        String s = input.toLowerCase(Locale.ROOT);
+        s = s.replace('@', 'а')
+             .replace('0', 'о')
+             .replace('3', 'з')
+             .replace('6', 'б')
+             .replace('4', 'ч')
+             .replace('$', 'с')
+             .replace('1', 'и')
+             .replace('a', 'а')
+             .replace('e', 'е')
+             .replace('o', 'о')
+             .replace('p', 'р')
+             .replace('c', 'с')
+             .replace('y', 'у')
+             .replace('x', 'х')
+             .replace('k', 'к')
+             .replace('m', 'м')
+             .replace('t', 'т')
+             .replace('h', 'н')
+             .replace('b', 'в');
+
+        s = s.replaceAll("(?<=\\b[а-яё])\\s+(?=[а-яё]\\b)", "");
+        s = s.replaceAll("([а-яё])\\1{2,}", "$1$1");
+        return s.replaceAll("\\s+", " ").trim();
+    }
+
     private void scanChatForLogOnly(String nick, String msg, long now) {
         String rule = null;
         String suggestedCmd = null;
 
         boolean hasCompactSpamSuffix = COMPACT_CHAT_SPAM_COUNT.matcher(msg).find();
         String cleanMsg = msg.replaceAll("\\s*\\(x\\d+\\)\\s*$", "").trim();
+        String antiBypassMsg = normalizeAntiBypassForLogs(cleanMsg);
 
-        if (CHEAT_CONFESSION_51.matcher(cleanMsg).find()) {
+        if (CHEAT_CONFESSION_51.matcher(cleanMsg).find() || CHEAT_CONFESSION_51.matcher(antiBypassMsg).find()) {
             rule = "5.1";
             suggestedCmd = "ban " + nick + " 30d 5.1[Признание] server:surv";
-        } else if (FAMILY_INSULT_63.matcher(cleanMsg).find()) {
+        } else if (FAMILY_INSULT_63.matcher(cleanMsg).find() || FAMILY_INSULT_63.matcher(antiBypassMsg).find()) {
             rule = "6.3";
             suggestedCmd = "ban " + nick + " 2d 6.3";
-        } else if (isStaffInsult(cleanMsg)) {
+        } else if (isStaffInsult(cleanMsg) || isStaffInsult(antiBypassMsg)) {
             rule = "6.2";
             suggestedCmd = "ban " + nick + " 5h 6.2";
         } else if (PROMO_MC_SERVER_75.matcher(cleanMsg).find()) {
             rule = "7.5";
             suggestedCmd = "ban " + nick + " 7.5 server:surv";
-        } else if (PROMO_TG_DC_74.matcher(cleanMsg).find()) {
+        } else if (PROMO_TG_DC_74.matcher(cleanMsg).find() || PROMO_TG_DC_74.matcher(antiBypassMsg).find()) {
             rule = "7.4";
             suggestedCmd = "ban " + nick + " 2d 7.4 server:surv";
-        } else if (SERVER_INSULT_77.matcher(cleanMsg).find()) {
+        } else if (SERVER_INSULT_77.matcher(cleanMsg).find() || SERVER_INSULT_77.matcher(antiBypassMsg).find()) {
             rule = "7.7";
             suggestedCmd = "ban " + nick + " 7.7 server:surv";
         } else if (WARP_CLAN_PROMO_98.matcher(cleanMsg).find()) {
@@ -1523,10 +2668,10 @@ public class AutoModerClient implements ClientModInitializer {
                 rule = "9.8";
                 suggestedCmd = "mute " + nick + " 30m 9.8";
             }
-        } else if (BEGGING_73.matcher(cleanMsg).find()) {
+        } else if (BEGGING_73.matcher(cleanMsg).find() || BEGGING_73.matcher(antiBypassMsg).find()) {
             rule = "7.3";
             suggestedCmd = "mute " + nick + " 30m 7.3";
-        } else if (INSULT_HUMILIATION_THREAT_61.matcher(cleanMsg).find()) {
+        } else if (INSULT_HUMILIATION_THREAT_61.matcher(cleanMsg).find() || INSULT_HUMILIATION_THREAT_61.matcher(antiBypassMsg).find()) {
             rule = "6.1";
             suggestedCmd = "mute " + nick + " 2h 6.1";
         } else if (isSpam71Violation(nick, cleanMsg, now, hasCompactSpamSuffix)) {
@@ -1599,10 +2744,15 @@ public class AutoModerClient implements ClientModInitializer {
     private void registerHudRenderer() {
         HudRenderCallback.EVENT.register((drawContext, tickCounter) -> {
             MinecraftClient client = MinecraftClient.getInstance();
-            if (client.player == null || client.textRenderer == null) return;
+            if (client.player == null || client.textRenderer == null || client.world == null) return;
 
             long now = System.currentTimeMillis();
             int sw = drawContext.getScaledWindowWidth();
+            int sh = drawContext.getScaledWindowHeight();
+
+            if (config.cheatRadarEnabled) {
+                renderCheatRadarPlates(drawContext, client, sw, sh);
+            }
 
             if (screenAlertBanner != null && now < screenAlertUntilMs) {
                 int bw = client.textRenderer.getWidth(screenAlertBanner) + 24;
@@ -1646,6 +2796,72 @@ public class AutoModerClient implements ClientModInitializer {
         });
     }
 
+    private void renderCheatRadarPlates(DrawContext ctx, MinecraftClient client, int sw, int sh) {
+        Camera camera = client.gameRenderer.getCamera();
+        if (camera == null) return;
+
+        Vec3d camPos = camera.getPos();
+        Quaternionf camRot = new Quaternionf(camera.getRotation()).conjugate();
+        double fovRad = Math.toRadians(client.options.getFov().getValue());
+        double focalLen = (sh / 2.0) / Math.tan(fovRad / 2.0);
+
+        record DetectItem(String label, int score) {}
+
+        for (PlayerEntity target : client.world.getPlayers()) {
+            if (target == client.player || target.isSpectator()) continue;
+            if (target.squaredDistanceTo(client.player) > 36.0 * 36.0) continue;
+
+            CheatRadarProfile prof = radarProfiles.get(target.getUuid());
+            if (prof == null || prof.getMaxScore() < 15) continue;
+
+            Vec3d headWorld = target.getPos().add(0, target.getHeight() + 0.65, 0);
+            Vec3d rel = headWorld.subtract(camPos);
+            Vector3f v = new Vector3f((float) rel.x, (float) rel.y, (float) rel.z);
+            camRot.transform(v);
+
+            if (v.z >= -0.2f) continue;
+
+            double depth = -v.z;
+            int screenX = (int) (sw / 2.0 + (v.x / depth) * focalLen);
+            int screenY = (int) (sh / 2.0 - (v.y / depth) * focalLen);
+
+            if (screenX < -120 || screenX > sw + 120 || screenY < -50 || screenY > sh + 50) continue;
+
+            List<DetectItem> items = new ArrayList<>();
+            if (prof.killauraSuspicion >= 15) items.add(new DetectItem("KA:" + prof.killauraSuspicion + "%", prof.killauraSuspicion));
+            if (prof.reachSuspicion >= 15) items.add(new DetectItem("Reach:" + prof.reachSuspicion + "%", prof.reachSuspicion));
+            if (prof.hitboxSuspicion >= 15) items.add(new DetectItem("Hitbox:" + prof.hitboxSuspicion + "%", prof.hitboxSuspicion));
+            if (prof.akbSuspicion >= 15) items.add(new DetectItem("AKB:" + prof.akbSuspicion + "%", prof.akbSuspicion));
+            if (prof.criticalsSuspicion >= 15) items.add(new DetectItem("Crit:" + prof.criticalsSuspicion + "%", prof.criticalsSuspicion));
+            if (prof.autoTotemSuspicion >= 15) items.add(new DetectItem("Totem:" + prof.autoTotemSuspicion + "%", prof.autoTotemSuspicion));
+            if (prof.noSlowSuspicion >= 15) items.add(new DetectItem("NoSlow:" + prof.noSlowSuspicion + "%", prof.noSlowSuspicion));
+            if (prof.speedSuspicion >= 15) items.add(new DetectItem("Speed:" + prof.speedSuspicion + "%", prof.speedSuspicion));
+            if (prof.scaffoldSuspicion >= 15) items.add(new DetectItem("Scaffold:" + prof.scaffoldSuspicion + "%", prof.scaffoldSuspicion));
+
+            if (items.isEmpty()) continue;
+
+            items.sort((a, b) -> Integer.compare(b.score(), a.score()));
+            List<String> topLabels = new ArrayList<>();
+            for (int i = 0; i < Math.min(4, items.size()); i++) {
+                topLabels.add(items.get(i).label());
+            }
+
+            String label = String.join(" | ", topLabels);
+            int maxScore = prof.getMaxScore();
+            int borderCol = maxScore >= 60 ? 0xFFEF4444 : (maxScore >= 35 ? 0xFFF59E0B : 0xFF38BDF8);
+
+            int textW = client.textRenderer.getWidth(label);
+            int boxW = textW + 8;
+            int boxH = 13;
+            int bx = screenX - boxW / 2;
+            int by = screenY - boxH;
+
+            ctx.fill(bx, by, bx + boxW, by + boxH, 0xCC0F1117);
+            drawHudBorder(ctx, bx, by, boxW, boxH, borderCol);
+            ctx.drawText(client.textRenderer, label, bx + 4, by + 3, 0xFFFFFFFF, false);
+        }
+    }
+
     private static void drawHudBorder(DrawContext ctx, int x, int y, int w, int h, int col) {
         ctx.fill(x, y, x + w, y + 1, col);
         ctx.fill(x, y + h - 1, x + w, y + h, col);
@@ -1654,9 +2870,24 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     static void recordActionLog(String nick, String rule, String command) {
+        ensureStatsPeriodCurrent();
         actionLogs.add(0, new ActionLogEntry(LocalTime.now().format(TIME_FMT), nick, rule, command));
         if (actionLogs.size() > 60) {
             actionLogs.remove(actionLogs.size() - 1);
+        }
+
+        if (rule.equals("/ww")) {
+            config.dailyChecks++;
+            config.weeklyChecks++;
+            saveConfig();
+        } else if (command.startsWith("/ban")) {
+            config.dailyBans++;
+            config.weeklyBans++;
+            saveConfig();
+        } else if (command.startsWith("/mute")) {
+            config.dailyMutes++;
+            config.weeklyMutes++;
+            saveConfig();
         }
     }
 
@@ -1779,6 +3010,8 @@ public class AutoModerClient implements ClientModInitializer {
                 if (config.myNick == null) config.myNick = "";
                 if (config.discordNick == null || config.discordNick.isBlank()) config.discordNick = "yostaaa";
                 if (config.banned53Nicks == null) config.banned53Nicks = new ArrayList<>();
+                if (config.statsDayKey == null) config.statsDayKey = "";
+                if (config.statsWeekKey == null) config.statsWeekKey = "";
                 if (config.waitSeconds < 1 || config.waitSeconds > 15) {
                     config.waitSeconds = 3;
                 }
@@ -1801,11 +3034,25 @@ public class AutoModerClient implements ClientModInitializer {
     static class ModConfig {
         boolean enabled = true;
         boolean autoCheck53 = true;
+        boolean autoPunishDonators = false;
+        boolean cheatRadarEnabled = false;
         String myNick = "";
         String discordNick = "yostaaa";
         boolean waitForReason = true;
         int waitSeconds = 3;
         List<String> banned53Nicks = new ArrayList<>();
+
+        String statsDayKey = "";
+        String statsWeekKey = "";
+        int dailyMutes = 0;
+        int dailyBans = 0;
+        int dailyChecks = 0;
+        long dailyPlaytimeMs = 0L;
+
+        int weeklyMutes = 0;
+        int weeklyBans = 0;
+        int weeklyChecks = 0;
+        long weeklyPlaytimeMs = 0L;
     }
 
     private record QueuedAction(boolean isCommand, String payload, long delayAfterMs) {}
@@ -1815,4 +3062,6 @@ public class AutoModerClient implements ClientModInitializer {
     private record PendingHist98(String nick, String targetPort, long deadlineMs) {}
 
     private record PendingDonatorPunish(String donatorNick, String victimNick, DonatorActionType actionType, long deadlineMs, String targetPort) {}
+
+    private record PendingChatDonatorHeader(String donatorNick, String victimNick, DonatorActionType actionType, String targetPort, long deadlineMs) {}
 }
