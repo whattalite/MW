@@ -881,9 +881,6 @@ public class AutoModerClient implements ClientModInitializer {
     // =========================================================================
 
     private boolean tryHandleIncomingChatOrListDonatorPunish(String raw, long now) {
-        if (actionType == null || isSystemOrStaffIssuer(role, issuerNick) || isIgnoredTestNick(victimNick)) {
-            return false;
-        }
         // Не парсим строки чужих /hist и /shist как /banlist
         if (HIST_OWNER_HEADER_PATTERN.matcher(raw).find() || SHIST_OWNER_HEADER_PATTERN.matcher(raw).find()) {
             ignoreListParsingUntilMs = now + 1500L;
@@ -903,7 +900,7 @@ public class AutoModerClient implements ClientModInitializer {
             String role = headerM.group(3);
             String issuerNick = headerM.group(4);
 
-            if (actionType == null || isSystemOrStaffIssuer(role, issuerNick)) {
+            if (actionType == null || isSystemOrStaffIssuer(role, issuerNick) || isIgnoredTestNick(victimNick)) {
                 return false;
             }
             if (isRecentlyAutoDonatorHandled(issuerNick, victimNick, now)) {
