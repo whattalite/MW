@@ -6,13 +6,14 @@ import net.minecraft.client.gui.widget.ButtonWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.Text;
 
-import java.util.Map;
+import java.util.Collection;
 
 public class AutoModerScreen extends Screen {
 
     private enum Tab {
         HOME("Главная"),
         CHECK_51("Проверка 5.1"),
+        STATS("Статистика"),
         NOTES("Заметки (/note)"),
         SETTINGS("Настройки"),
         LOGS("Логи"),
@@ -51,12 +52,12 @@ public class AutoModerScreen extends Screen {
         Tab[] tabs = Tab.values();
         for (int i = 0; i < tabs.length; i++) {
             final Tab tab = tabs[i];
-            int y = 48 + i * 24;
+            int y = 44 + i * 22;
             String prefix = (tab == currentTab) ? "§b▶ " : "§7  ";
             this.addDrawableChild(ButtonWidget.builder(Text.literal(prefix + tab.title), btn -> {
                 currentTab = tab;
                 this.init();
-            }).dimensions(8, y, sidebarW - 16, 20).build());
+            }).dimensions(8, y, sidebarW - 16, 19).build());
         }
 
         int contentX = sidebarW + 14;
@@ -83,13 +84,13 @@ public class AutoModerScreen extends Screen {
                 this.init();
             }).dimensions(contentX, btnY, btnW, 22).build());
 
-            this.addDrawableChild(ButtonWidget.builder(Text.literal("§dЗаметки (/note)"), btn -> {
-                currentTab = Tab.NOTES;
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("§eСтатистика"), btn -> {
+                currentTab = Tab.STATS;
                 this.init();
             }).dimensions(contentX + btnW + gap, btnY, btnW, 22).build());
 
-            this.addDrawableChild(ButtonWidget.builder(Text.literal("Настройки"), btn -> {
-                currentTab = Tab.SETTINGS;
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("§dЗаметки (/note)"), btn -> {
+                currentTab = Tab.NOTES;
                 this.init();
             }).dimensions(contentX + (btnW + gap) * 2, btnY, btnW, 22).build());
 
@@ -125,6 +126,27 @@ public class AutoModerScreen extends Screen {
                     this.init();
                 }).dimensions(contentX + 201, actY, 90, 20).build());
             }
+
+        } else if (currentTab == Tab.STATS) {
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("§cСбросить дневную"), btn -> {
+                AutoModerClient.config.dailyPlaytimeMs = 0L;
+                AutoModerClient.config.dailyBans = 0;
+                AutoModerClient.config.dailyMutes = 0;
+                AutoModerClient.config.dailyChecks = 0;
+                AutoModerClient.saveConfig();
+                AutoModerClient.info("§eДневная статистика сброшена.");
+                this.init();
+            }).dimensions(contentX, this.height - 34, 145, 20).build());
+
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("§cСбросить недельную"), btn -> {
+                AutoModerClient.config.weeklyPlaytimeMs = 0L;
+                AutoModerClient.config.weeklyBans = 0;
+                AutoModerClient.config.weeklyMutes = 0;
+                AutoModerClient.config.weeklyChecks = 0;
+                AutoModerClient.saveConfig();
+                AutoModerClient.info("§eНедельная статистика сброшена.");
+                this.init();
+            }).dimensions(contentX + 153, this.height - 34, 155, 20).build());
 
         } else if (currentTab == Tab.NOTES) {
             noteNickField = new TextFieldWidget(this.textRenderer, contentX + 10, 74, 110, 20, Text.literal("Ник"));
@@ -239,6 +261,7 @@ public class AutoModerScreen extends Screen {
     @Override
     public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
         this.renderBackground(ctx, mouseX, mouseY, delta);
+        AutoModerClient.ensureStatsPeriodCurrent();
 
         ctx.fill(0, 0, sidebarW, this.height, 0xFF111622);
         ctx.fill(sidebarW, 0, sidebarW + 1, this.height, 0xFF1E293B);
@@ -261,6 +284,8 @@ public class AutoModerScreen extends Screen {
             renderHomeTab(ctx, contentX, contentW);
         } else if (currentTab == Tab.CHECK_51) {
             renderCheck51Tab(ctx, contentX, contentW);
+        } else if (currentTab == Tab.STATS) {
+            renderStatsTab(ctx, contentX, contentW);
         } else if (currentTab == Tab.NOTES) {
             renderNotesTab(ctx, contentX, contentW);
         } else if (currentTab == Tab.SETTINGS) {
@@ -287,13 +312,12 @@ public class AutoModerScreen extends Screen {
         int cardW = (w - gap * 2) / 3;
 
         drawCard(ctx, x, cardY, cardW, 44);
-        ctx.drawText(this.textRenderer, "§b▤ §fАвто 5.3", x + 10, cardY + 9, 0xFFFFFFFF, true);
-        ctx.drawText(this.textRenderer, "§7iphist /24: " + (AutoModerClient.config.autoCheck53 ? "§aВКЛ" : "§cВЫКЛ"), x + 10, cardY + 25, 0xFF94A3B8, false);
+        ctx.drawText(this.textRenderer, "§b▤ §fСегодня", x + 10, cardY + 9, 0xFFFFFFFF, true);
+        ctx.drawText(this.textRenderer, "§7Б:§c" + AutoModerClient.config.dailyBans + " §7М:§e" + AutoModerClient.config.dailyMutes + " §7П:§b" + AutoModerClient.config.dailyChecks, x + 10, cardY + 25, 0xFF94A3B8, false);
 
-        int notesCount = DatabaseManager.getAllNotesSnapshot().size();
         drawCard(ctx, x + cardW + gap, cardY, cardW, 44);
-        ctx.drawText(this.textRenderer, "§d■ §fЗаметки /note", x + cardW + gap + 10, cardY + 9, 0xFFFFFFFF, true);
-        ctx.drawText(this.textRenderer, "§7В базе: §f" + notesCount, x + cardW + gap + 10, cardY + 25, 0xFF94A3B8, false);
+        ctx.drawText(this.textRenderer, "§e▤ §fЗа неделю", x + cardW + gap + 10, cardY + 9, 0xFFFFFFFF, true);
+        ctx.drawText(this.textRenderer, "§7Б:§c" + AutoModerClient.config.weeklyBans + " §7М:§e" + AutoModerClient.config.weeklyMutes + " §7П:§b" + AutoModerClient.config.weeklyChecks, x + cardW + gap + 10, cardY + 25, 0xFF94A3B8, false);
 
         drawCard(ctx, x + (cardW + gap) * 2, cardY, cardW, 44);
         ctx.drawText(this.textRenderer, "§6⌨ §f" + AutoModerClient.getMenuKeyName() + " / " + AutoModerClient.getToggleKeyName(), x + (cardW + gap) * 2 + 10, cardY + 9, 0xFFFFFFFF, true);
@@ -313,8 +337,51 @@ public class AutoModerScreen extends Screen {
         ly += 15;
         ctx.drawText(this.textRenderer, "§a✔ §fЧит-радар (" + (AutoModerClient.config.cheatRadarEnabled ? "§aВКЛ" : "§cВЫКЛ") + "§f): KA, Reach, AKB, Crit, Totem (без Speed)", x + 12, ly, 0xFFE2E8F0, false);
         ly += 15;
-        int helpersCount = DatabaseManager.getHelpersSnapshot().size();
-        ctx.drawText(this.textRenderer, "§a✔ §fХелперы: " + helpersCount + " акк. • Команды: /note, /delnote, /notes, /qq", x + 12, ly, 0xFFE2E8F0, false);
+        int notesCount = DatabaseManager.getAllNotesSnapshot().size();
+        ctx.drawText(this.textRenderer, "§a✔ §fЗаметок в БД: " + notesCount + " • Команды: /note, /delnote, /notes, /qq", x + 12, ly, 0xFFE2E8F0, false);
+    }
+
+    private void renderStatsTab(DrawContext ctx, int x, int w) {
+        int colGap = 12;
+        int colW = (w - colGap) / 2;
+        int cardH = this.height - 92;
+
+        // Левая карточка — Ежедневная статистика
+        drawCard(ctx, x, 48, colW, cardH);
+        ctx.drawText(this.textRenderer, "§b§lЕжедневная статистика", x + 12, 58, 0xFFFFFFFF, true);
+        ctx.drawText(this.textRenderer, "§7Дата: §f" + AutoModerClient.config.statsDayKey, x + 12, 72, 0xFF94A3B8, false);
+        ctx.fill(x + 12, 85, x + colW - 12, 86, 0xFF1E293B);
+
+        int dy = 94;
+        ctx.drawText(this.textRenderer, "§7Онлайн за день: §a" + AutoModerClient.formatDurationRussian(AutoModerClient.config.dailyPlaytimeMs), x + 12, dy, 0xFFE2E8F0, false);
+        dy += 18;
+        ctx.drawText(this.textRenderer, "§7Выдано банов: §c" + AutoModerClient.config.dailyBans, x + 12, dy, 0xFFE2E8F0, false);
+        dy += 18;
+        ctx.drawText(this.textRenderer, "§7Выдано мутов: §e" + AutoModerClient.config.dailyMutes, x + 12, dy, 0xFFE2E8F0, false);
+        dy += 18;
+        ctx.drawText(this.textRenderer, "§7Проверок 5.1 (/ww): §b" + AutoModerClient.config.dailyChecks, x + 12, dy, 0xFFE2E8F0, false);
+        dy += 20;
+        int dailyTotal = AutoModerClient.config.dailyBans + AutoModerClient.config.dailyMutes + AutoModerClient.config.dailyChecks;
+        ctx.drawText(this.textRenderer, "§7Всего действий: §f" + dailyTotal, x + 12, dy, 0xFFFFFFFF, true);
+
+        // Правая карточка — Еженедельная статистика
+        int rx = x + colW + colGap;
+        drawCard(ctx, rx, 48, colW, cardH);
+        ctx.drawText(this.textRenderer, "§e§lЕженедельная статистика", rx + 12, 58, 0xFFFFFFFF, true);
+        ctx.drawText(this.textRenderer, "§7Неделя с пн: §f" + AutoModerClient.config.statsWeekKey, rx + 12, 72, 0xFF94A3B8, false);
+        ctx.fill(rx + 12, 85, rx + colW - 12, 86, 0xFF1E293B);
+
+        int wy = 94;
+        ctx.drawText(this.textRenderer, "§7Онлайн за неделю: §a" + AutoModerClient.formatDurationRussian(AutoModerClient.config.weeklyPlaytimeMs), rx + 12, wy, 0xFFE2E8F0, false);
+        wy += 18;
+        ctx.drawText(this.textRenderer, "§7Выдано банов: §c" + AutoModerClient.config.weeklyBans, rx + 12, wy, 0xFFE2E8F0, false);
+        wy += 18;
+        ctx.drawText(this.textRenderer, "§7Выдано мутов: §e" + AutoModerClient.config.weeklyMutes, rx + 12, wy, 0xFFE2E8F0, false);
+        wy += 18;
+        ctx.drawText(this.textRenderer, "§7Проверок 5.1 (/ww): §b" + AutoModerClient.config.weeklyChecks, rx + 12, wy, 0xFFE2E8F0, false);
+        wy += 20;
+        int weeklyTotal = AutoModerClient.config.weeklyBans + AutoModerClient.config.weeklyMutes + AutoModerClient.config.weeklyChecks;
+        ctx.drawText(this.textRenderer, "§7Всего действий: §f" + weeklyTotal, rx + 12, wy, 0xFFFFFFFF, true);
     }
 
     private void renderCheck51Tab(DrawContext ctx, int x, int w) {
@@ -338,7 +405,8 @@ public class AutoModerScreen extends Screen {
     private void renderNotesTab(DrawContext ctx, int x, int w) {
         drawCard(ctx, x, 48, w, this.height - 62);
         ctx.drawText(this.textRenderer, "§fОбщие заметки на игроков (/note <ник> <текст>, /delnote <ник>, /notes):", x + 12, 58, 0xFFFFFFFF, true);
-        java.util.Collection<DatabaseManager.PlayerNote> notes = DatabaseManager.getAllNotesSnapshot();
+
+        Collection<DatabaseManager.PlayerNote> notes = DatabaseManager.getAllNotesSnapshot();
         int y = 104;
         if (notes.isEmpty()) {
             ctx.drawText(this.textRenderer, "§7Список заметок пока пуст.", x + 12, y, 0xFF94A3B8, false);
@@ -355,12 +423,6 @@ public class AutoModerScreen extends Screen {
 
     private void renderSettingsTab(DrawContext ctx, int x, int w) {
         drawCard(ctx, x, 48, w, this.height - 62);
-        AutoModerClient.ensureStatsPeriodCurrent();
-        int statY = this.height - 46;
-        ctx.drawText(this.textRenderer, "§7Сегодня: §f" + AutoModerClient.formatDurationRussian(AutoModerClient.config.dailyPlaytimeMs)
-                + " §7| Банов: §c" + AutoModerClient.config.dailyBans
-                + " §7| Мутов: §e" + AutoModerClient.config.dailyMutes
-                + " §7| Проверок: §b" + AutoModerClient.config.dailyChecks, x + 12, statY, 0xFF94A3B8, false);
     }
 
     private void renderLogsTab(DrawContext ctx, int x, int w) {
