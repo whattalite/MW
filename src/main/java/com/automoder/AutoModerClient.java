@@ -573,16 +573,22 @@ public class AutoModerClient implements ClientModInitializer {
 
             dispatcher.register(ClientCommandManager.literal("qq")
                     .executes(ctx -> {
-                        if (chatViolationLogs.isEmpty()) {
-                            info("§7Зафиксированных нарушений чата пока нет.");
-                            return 1;
+                        java.util.List snapshot;
+                        synchronized (chatViolationLogs) {
+                            if (chatViolationLogs.isEmpty()) {
+                                info("§7Зафиксированных нарушений чата пока нет.");
+                                return 1;
+                            }
+                            int start = Math.max(0, chatViolationLogs.size() - 10);
+                            snapshot = new java.util.ArrayList(chatViolationLogs.subList(start, chatViolationLogs.size()));
                         }
+
                         info("§6§lПоследние нарушения чата:");
-                        int start = Math.max(0, chatViolationLogs.size() - 10);
-                        for (int i = start; i < chatViolationLogs.size(); i++) {
-                            ChatViolationEntry e = chatViolationLogs.get(i);
+                        for (Object obj : snapshot) {
+                            ChatViolationEntry e = (ChatViolationEntry) obj;
                             String st = e.punished ? "§a[Выдано]" : "§c[" + e.rule + "]";
-                            info("§8[" + e.time + "] " + st + " §e" + e.nick + "§7: §f" + e.snippet);
+                            String safeSnippet = e.snippet != null ? e.snippet : "";
+                            info("§8[" + e.time + "] " + st + " §e" + e.nick + "§7: §f" + safeSnippet);
                         }
                         return 1;
                     }));
@@ -760,22 +766,31 @@ public class AutoModerClient implements ClientModInitializer {
 
     private void analyzeChatMessage(String sender, String text) {
         String timeStr = LocalTime.now().format(TIME_FMT);
+        String safeText = text.replaceAll("[\\p{Cc}\\p{Cf}]", "").trim();
+        if (safeText.length() > 110) {
+            safeText = safeText.substring(0, 110) + "...";
+        }
 
-        // Проверка 9.8 (реклама варпа / клана)
         if (WARP_CLAN_PROMO_98.matcher(text).find() && !DatabaseManager.isHelper(sender)) {
-            chatViolationLogs.add(new ChatViolationEntry(timeStr, sender, "9.8", text, false));
+            addChatViolationEntry(new ChatViolationEntry(timeStr, sender, "9.8", safeText, false));
             return;
         }
 
         String rule = detectChatViolationRule(text);
         if (rule != null) {
-            chatViolationLogs.add(new ChatViolationEntry(timeStr, sender, rule, text, false));
-            if (chatViolationLogs.size() > 150) {
-                chatViolationLogs.remove(0);
-            }
+            addChatViolationEntry(new ChatViolationEntry(timeStr, sender, rule, safeText, false));
             DatabaseManager.PlayerNote note = DatabaseManager.getNote(sender);
             String noteBadge = (note != null) ? " §d[Заметка: " + note.text() + "]" : "";
-            info("§c[Чат " + rule + "] §e" + sender + "§7: §f" + text + noteBadge);
+            info("§c[Чат " + rule + "] §e" + sender + "§7: §f" + safeText + noteBadge);
+        }
+    }
+
+    private static void addChatViolationEntry(ChatViolationEntry entry) {
+        synchronized (chatViolationLogs) {
+            chatViolationLogs.add(entry);
+            while (chatViolationLogs.size() > 100) {
+                chatViolationLogs.remove(0);
+            }
         }
     }
 
@@ -866,6 +881,9 @@ public class AutoModerClient implements ClientModInitializer {
     // =========================================================================
 
     private boolean tryHandleIncomingChatOrListDonatorPunish(String raw, long now) {
+        if (actionType == null || isSystemOrStaffIssuer(role, issuerNick) || isIgnoredTestNick(victimNick)) {
+            return false;
+        }
         // Не парсим строки чужих /hist и /shist как /banlist
         if (HIST_OWNER_HEADER_PATTERN.matcher(raw).find() || SHIST_OWNER_HEADER_PATTERN.matcher(raw).find()) {
             ignoreListParsingUntilMs = now + 1500L;
@@ -931,6 +949,11 @@ public class AutoModerClient implements ClientModInitializer {
                 actionType = DonatorActionType.fromRussianVerb(activeM.group(3));
                 victimNick = activeM.group(4);
             }
+        }
+
+        if (role == null || !role.toLowerCase(Locale.ROOT).startsWith("донат")
+            || isSystemOrStaffIssuer(role, issuerNick) || isIgnoredTestNick(victimNick)) {
+            return false;
         }
 
         if (victimNick == null || issuerNick == null || actionType == null) {
@@ -1804,8 +1827,16 @@ public class AutoModerClient implements ClientModInitializer {
     // ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ И КОНФИГ
     // =========================================================================
 
+    private static boolean isIgnoredTestNick(String nick) {
+        if (nick == null || nick.isBlank()) return false;
+        String n = nick.trim().toLowerCase(Locale.ROOT);
+        return n.equals("test") || n.equals("тест");
+    }
 
     private static boolean isSystemOrStaffIssuer(String role, String issuerNick) {
+        if (isIgnoredTestNick(issuerNick)) {
+            return true;
+        }
         if (issuerNick != null) {
             String n = issuerNick.trim().toLowerCase(Locale.ROOT);
             if (n.equals("console") || n.equals("rcon") || n.equals("server") || n.equals("anticheat")) {
@@ -1820,13 +1851,11 @@ public class AutoModerClient implements ClientModInitializer {
         }
         if (role != null && !role.isBlank()) {
             String r = role.toLowerCase(Locale.ROOT);
-            // Игнорируем любые должности персонала (модератором, мл.модератором, ст.модератором, администратором, хелпером и т.д.)
             if (r.contains("модер") || r.contains("админ") || r.contains("хелпер")
                     || r.contains("куратор") || r.contains("стаж") || r.contains("консол")
                     || r.contains("руковод") || r.contains("владел") || r.contains("основат")) {
                 return true;
             }
-            // Если роль указана, но это не "донатер" — тоже пропускаем
             if (!r.contains("донат")) {
                 return true;
             }
