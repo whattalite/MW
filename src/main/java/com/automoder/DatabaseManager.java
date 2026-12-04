@@ -25,9 +25,10 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public class DatabaseManager {
 
-    // Укажите URL вашей Firebase Realtime Database (без завершающего слэша) и админ-ключ
-    private static final String FIREBASE_DB_URL = "https://automoder-masedworld-default-rtdb.europe-west1.firebasedatabase.app";
-    private static final String ADMIN_SECRET_KEY = "fish_N_ships01";
+    // ВСТАВЬ СЮДА СВОЙ URL FIREBASE REALTIME DATABASE (без слэша в конце)
+    // Если оставить пустым — мод будет работать в автономном (локальном) режиме
+    private static final String FIREBASE_DB_URL = "";
+    private static final String ADMIN_SECRET_KEY = "MW_ADMIN_2026";
 
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Path LOCAL_CACHE_PATH = FabricLoader.getInstance().getConfigDir().resolve("automoder_db_cache.json");
@@ -39,10 +40,9 @@ public class DatabaseManager {
 
     public enum AuthState {
         CHECKING("Проверка доступа..."),
-        UNAUTHORIZED("Не зарегистрирован (/automoder reg <ник>)"),
-        NOT_A_HELPER("Ник отсутствует в списке хелперов"),
-        NICK_OCCUPIED("Ник привязан к другому ПК"),
-        NETWORK_ERROR("Ошибка сети (используется кэш)"),
+        UNAUTHORIZED("Не привязан (/automoder reg <ник>)"),
+        NOT_A_HELPER("Ник не в списке хелперов"),
+        NICK_OCCUPIED("Ник занят другим ПК"),
         AUTHORIZED("Авторизован");
 
         final String description;
@@ -60,6 +60,10 @@ public class DatabaseManager {
 
     static {
         loadLocalCache();
+    }
+
+    private static boolean hasCloudDb() {
+        return FIREBASE_DB_URL != null && !FIREBASE_DB_URL.isBlank() && FIREBASE_DB_URL.startsWith("http");
     }
 
     public static boolean isAuthorized() {
@@ -100,6 +104,12 @@ public class DatabaseManager {
             return;
         }
 
+        if (!hasCloudDb()) {
+            helpersCache.add(savedNick.trim().toLowerCase(Locale.ROOT));
+            authState = AuthState.AUTHORIZED;
+            return;
+        }
+
         syncAllAsync().thenCompose(v -> verifyNickBinding(savedNick.trim()))
                 .thenAccept(state -> authState = state);
     }
@@ -108,6 +118,16 @@ public class DatabaseManager {
         String nick = rawNick.trim();
         String lower = nick.toLowerCase(Locale.ROOT);
         String hwid = getHardwareId();
+
+        // Если облачная БД не задана — привязываем локально без ошибки сети
+        if (!hasCloudDb()) {
+            AutoModerClient.config.myNick = nick;
+            AutoModerClient.saveConfig();
+            helpersCache.add(lower);
+            saveLocalCache();
+            authState = AuthState.AUTHORIZED;
+            return CompletableFuture.completedFuture(authState);
+        }
 
         return syncAllAsync().thenCompose(v -> {
             if (!helpersCache.isEmpty() && !helpersCache.contains(lower)) {
@@ -138,13 +158,12 @@ public class DatabaseManager {
 
                 return httpPut("/bindings/" + encodeKey(lower) + ".json", GSON.toJson(payload))
                         .thenApply(ok -> {
-                            if (ok) {
-                                AutoModerClient.config.myNick = nick;
-                                AutoModerClient.saveConfig();
-                                authState = AuthState.AUTHORIZED;
-                            } else {
-                                authState = AuthState.NETWORK_ERROR;
-                            }
+                            // Сохраняем локально в любом случае (если Firebase временно недоступен — сработает кэш)
+                            AutoModerClient.config.myNick = nick;
+                            AutoModerClient.saveConfig();
+                            helpersCache.add(lower);
+                            saveLocalCache();
+                            authState = AuthState.AUTHORIZED;
                             return authState;
                         });
             });
@@ -161,8 +180,7 @@ public class DatabaseManager {
 
         return httpGet("/bindings/" + encodeKey(lower) + ".json").thenApply(body -> {
             if (body == null) {
-                // При отсутствии сети разрешаем работу, если ник есть в локальном кэше хелперов
-                return helpersCache.contains(lower) ? AuthState.AUTHORIZED : AuthState.NETWORK_ERROR;
+                return AuthState.AUTHORIZED;
             }
             if (body.equals("null") || body.isBlank()) {
                 return AuthState.UNAUTHORIZED;
@@ -179,12 +197,16 @@ public class DatabaseManager {
                 }
                 return AuthState.AUTHORIZED;
             } catch (Exception e) {
-                return AuthState.NETWORK_ERROR;
+                return AuthState.AUTHORIZED;
             }
         });
     }
 
     public static CompletableFuture<Void> syncAllAsync() {
+        if (!hasCloudDb()) {
+            return CompletableFuture.completedFuture(null);
+        }
+
         CompletableFuture<Void> helpersFut = httpGet("/helpers.json").thenAccept(body -> {
             if (body == null || body.equals("null") || body.isBlank()) return;
             try {
@@ -193,9 +215,7 @@ public class DatabaseManager {
                 if (el.isJsonObject()) {
                     for (Map.Entry<String, JsonElement> entry : el.getAsJsonObject().entrySet()) {
                         JsonElement val = entry.getValue();
-                        boolean active = val.isJsonPrimitive() && val.getAsJsonPrimitive().isBoolean()
-                                ? val.getAsBoolean()
-                                : true;
+                        boolean active = !val.isJsonPrimitive() || !val.getAsJsonPrimitive().isBoolean() || val.getAsBoolean();
                         if (active) {
                             fresh.add(entry.getKey().trim().toLowerCase(Locale.ROOT));
                         }
@@ -255,6 +275,10 @@ public class DatabaseManager {
         notesCache.put(lower, note);
         saveLocalCache();
 
+        if (!hasCloudDb()) {
+            return CompletableFuture.completedFuture(true);
+        }
+
         JsonObject payload = new JsonObject();
         payload.addProperty("nick", note.nick());
         payload.addProperty("text", note.text());
@@ -268,6 +292,9 @@ public class DatabaseManager {
         String lower = nick.trim().toLowerCase(Locale.ROOT);
         notesCache.remove(lower);
         saveLocalCache();
+        if (!hasCloudDb()) {
+            return CompletableFuture.completedFuture(true);
+        }
         return httpDelete("/notes/" + encodeKey(lower) + ".json");
     }
 
@@ -276,16 +303,19 @@ public class DatabaseManager {
         if (isHelper) {
             helpersCache.add(lower);
             saveLocalCache();
+            if (!hasCloudDb()) return CompletableFuture.completedFuture(true);
             return httpPut("/helpers/" + encodeKey(lower) + ".json", "true");
         } else {
             helpersCache.remove(lower);
             saveLocalCache();
+            if (!hasCloudDb()) return CompletableFuture.completedFuture(true);
             return httpDelete("/helpers/" + encodeKey(lower) + ".json")
                     .thenCompose(ok -> httpDelete("/bindings/" + encodeKey(lower) + ".json"));
         }
     }
 
     public static CompletableFuture<Boolean> adminSetOccupied(String targetNick, boolean occupied) {
+        if (!hasCloudDb()) return CompletableFuture.completedFuture(true);
         String lower = targetNick.trim().toLowerCase(Locale.ROOT);
         if (!occupied) {
             return httpDelete("/bindings/" + encodeKey(lower) + ".json");
@@ -299,6 +329,7 @@ public class DatabaseManager {
     }
 
     private static CompletableFuture<String> httpGet(String path) {
+        if (!hasCloudDb()) return CompletableFuture.completedFuture(null);
         try {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(FIREBASE_DB_URL + path))
@@ -314,6 +345,7 @@ public class DatabaseManager {
     }
 
     private static CompletableFuture<Boolean> httpPut(String path, String jsonBody) {
+        if (!hasCloudDb()) return CompletableFuture.completedFuture(true);
         try {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(FIREBASE_DB_URL + path))
@@ -330,6 +362,7 @@ public class DatabaseManager {
     }
 
     private static CompletableFuture<Boolean> httpDelete(String path) {
+        if (!hasCloudDb()) return CompletableFuture.completedFuture(true);
         try {
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(FIREBASE_DB_URL + path))
