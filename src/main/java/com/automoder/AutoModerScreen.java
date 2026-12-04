@@ -338,14 +338,13 @@ public class AutoModerScreen extends Screen {
     private void renderNotesTab(DrawContext ctx, int x, int w) {
         drawCard(ctx, x, 48, w, this.height - 62);
         ctx.drawText(this.textRenderer, "§fОбщие заметки на игроков (/note <ник> <текст>, /delnote <ник>, /notes):", x + 12, 58, 0xFFFFFFFF, true);
-
-        Map<String, DatabaseManager.PlayerNote> notes = DatabaseManager.getAllNotesSnapshot();
+        java.util.Collection<DatabaseManager.PlayerNote> notes = DatabaseManager.getAllNotesSnapshot();
         int y = 104;
         if (notes.isEmpty()) {
             ctx.drawText(this.textRenderer, "§7Список заметок пока пуст.", x + 12, y, 0xFF94A3B8, false);
         } else {
             int shown = 0;
-            for (DatabaseManager.PlayerNote n : notes.values()) {
+            for (DatabaseManager.PlayerNote n : notes) {
                 if (shown >= 9) break;
                 ctx.drawText(this.textRenderer, "§d• §e" + n.nick() + "§7: §f" + n.text() + " §8(от " + n.author() + ")", x + 12, y, 0xFFE2E8F0, false);
                 y += 14;
