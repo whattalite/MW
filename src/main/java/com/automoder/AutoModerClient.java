@@ -336,13 +336,17 @@ public class AutoModerClient implements ClientModInitializer {
         final String victimNick;
         final DonatorActionType actionType;
         final String port;
+        final String chatDate;
+        final LocalDateTime chatDateTime;
         final long createdMs;
 
-        PendingChatPunishBuffer(String issuerNick, String victimNick, DonatorActionType actionType, String port, long createdMs) {
+        PendingChatPunishBuffer(String issuerNick, String victimNick, DonatorActionType actionType, String port, String chatDate, LocalDateTime chatDateTime, long createdMs) {
             this.issuerNick = issuerNick;
             this.victimNick = victimNick;
             this.actionType = actionType;
             this.port = port;
+            this.chatDate = chatDate;
+            this.chatDateTime = chatDateTime;
             this.createdMs = createdMs;
         }
     }
@@ -860,7 +864,7 @@ public class AutoModerClient implements ClientModInitializer {
                 PendingChatPunishBuffer buf = pendingChatPunish;
                 pendingChatPunish = null;
                 markAutoDonatorHandled(buf.issuerNick, buf.victimNick, now);
-                startDonatorHistVerification(buf.issuerNick, buf.victimNick, buf.actionType, null, "не указана причина", buf.port, now);
+                startDonatorHistVerification(buf.issuerNick, buf.victimNick, buf.actionType, null, "не указана причина", buf.port, buf.chatDate, buf.chatDateTime, false, now);
             }
 
             if (pendingSpecialCheck != null && now >= pendingSpecialCheck.deadlineMs) {
@@ -958,7 +962,11 @@ public class AutoModerClient implements ClientModInitializer {
                     pendingChatPunish = null;
                     String reason = cleanReasonText(reasonM.group(1));
                     markAutoDonatorHandled(buf.issuerNick, buf.victimNick, now);
+                    lastListOffenseDate = buf.chatDate;
+                    lastListOffenseDateTime = buf.chatDateTime;
                     routeDonatorPunishmentWithSpecialChecks(buf.issuerNick, buf.victimNick, buf.actionType, reason, buf.port, now);
+                    lastListOffenseDate = null;
+                    lastListOffenseDateTime = null;
                     return;
                 }
             }
@@ -1223,16 +1231,23 @@ public class AutoModerClient implements ClientModInitializer {
                 return true;
             }
 
+            String chatDate = extractPunishDate(raw);
+            LocalDateTime chatDateTime = extractPunishDateTime(raw);
+
             Matcher inlineReasonM = DONATOR_REASON_PATTERN.matcher(raw);
             if (inlineReasonM.find()) {
                 markAutoDonatorHandled(issuerNick, victimNick, now);
                 String reason = cleanReasonText(inlineReasonM.group(1));
+                lastListOffenseDate = chatDate;
+                lastListOffenseDateTime = chatDateTime;
                 routeDonatorPunishmentWithSpecialChecks(issuerNick, victimNick, actionType, reason, port, now);
+                lastListOffenseDate = null;
+                lastListOffenseDateTime = null;
             } else if (config.waitForReason) {
-                pendingChatPunish = new PendingChatPunishBuffer(issuerNick, victimNick, actionType, port, now);
+                pendingChatPunish = new PendingChatPunishBuffer(issuerNick, victimNick, actionType, port, chatDate, chatDateTime, now);
             } else {
                 markAutoDonatorHandled(issuerNick, victimNick, now);
-                startDonatorHistVerification(issuerNick, victimNick, actionType, null, "не указана причина", port, now);
+                startDonatorHistVerification(issuerNick, victimNick, actionType, null, "не указана причина", port, chatDate, chatDateTime, false, now);
             }
             return true;
         }
@@ -1412,14 +1427,14 @@ public class AutoModerClient implements ClientModInitializer {
             ignoreListParsingUntilMs = now + 1500L;
             if (headerM.group(1).equalsIgnoreCase(s.victimNick)) {
                 s.headerSeen = true;
-                s.deadlineMs = now + 850L;
+                s.deadlineMs = now + 950L;
             }
             return true;
         }
 
-        if (s.headerSeen || lower.contains("выданных игроком " + victimLower)) {
+        if (s.headerSeen || lower.contains("выданных игроком " + victimLower) || lower.contains("донатером " + victimLower)) {
             ignoreListParsingUntilMs = now + 1200L;
-            s.deadlineMs = now + 750L;
+            s.deadlineMs = now + 850L;
 
             DonatorActionType victimIssuedAction = null;
             Matcher passiveM = LIST_PASSIVE_PATTERN.matcher(raw);
@@ -1436,13 +1451,27 @@ public class AutoModerClient implements ClientModInitializer {
                 return true;
             }
 
-            String todayStr = LocalDate.now().format(SERVER_DATE_FMT);
+            // Сверка даты и времени: принимаем либо ту же дату (offenseDate), либо разницу по времени не более 4 часов (240 мин)
+            LocalDateTime entryDt = extractPunishDateTime(raw);
             Matcher dateM = PUNISH_DATE_PATTERN.matcher(raw);
-            if (dateM.find()) {
-                String entryDate = dateM.group(1);
-                if (!entryDate.equals(s.offenseDate) && !entryDate.equals(todayStr)) {
-                    return true;
+            String entryDate = dateM.find() ? dateM.group(1) : null;
+
+            boolean dateMatches = false;
+            if (entryDt != null && s.offenseDateTime != null) {
+                long diffMin = Math.abs(Duration.between(entryDt, s.offenseDateTime).toMinutes());
+                if (diffMin <= 240L) {
+                    dateMatches = true;
                 }
+            }
+            if (!dateMatches && entryDate != null && s.offenseDate != null && entryDate.equals(s.offenseDate)) {
+                dateMatches = true;
+            }
+            if (!dateMatches && entryDate != null && entryDate.equals(LocalDate.now().format(SERVER_DATE_FMT))) {
+                dateMatches = true;
+            }
+
+            if (!dateMatches) {
+                return true;
             }
 
             String victimReason = "";
@@ -1490,7 +1519,7 @@ public class AutoModerClient implements ClientModInitializer {
                 } else {
                     s.mismatchDetails = "игрок выдал " + victimIssuedAction.name() + " (нужно " + victimIssuedAction.ruleCode + ", а выдано " + s.issuedRule512_515 + ")";
                 }
-            } else {
+            } else if (!s.foundValidAutoCase) {
                 s.mismatchDetails = "наказание в /shist " + s.victimNick + " («" + victimReason + "») было корректным";
             }
             return true;
