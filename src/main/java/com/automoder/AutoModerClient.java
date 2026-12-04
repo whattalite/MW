@@ -645,13 +645,13 @@ public class AutoModerClient implements ClientModInitializer {
 
             dispatcher.register(ClientCommandManager.literal("notes")
                     .executes(ctx -> {
-                        Map<String, DatabaseManager.PlayerNote> notes = DatabaseManager.getAllNotesSnapshot();
+                        Collection<DatabaseManager.PlayerNote> notes = DatabaseManager.getAllNotesSnapshot();
                         if (notes.isEmpty()) {
                             info("§7Список заметок пуст.");
                             return 1;
                         }
                         info("§d§lАктивные заметки на игроков (" + notes.size() + "):");
-                        for (DatabaseManager.PlayerNote n : notes.values()) {
+                        for (DatabaseManager.PlayerNote n : notes) {
                             info("§8• §e" + n.nick() + "§7: §f" + n.text() + " §8(" + n.author() + ")");
                         }
                         return 1;
