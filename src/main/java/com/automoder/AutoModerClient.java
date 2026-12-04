@@ -378,18 +378,18 @@ public class AutoModerClient implements ClientModInitializer {
     );
 
     private static final Pattern PUNISH_HEADER_PATTERN = Pattern.compile(
-            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*([" + NICK_CHARS + "]{3,20})\\s+(?:был\\s+)?(забанен|замучен|кикнут|предупрежд[её]н)\\s+([А-Яа-яЁёA-Za-z]+)\\s+([" + NICK_CHARS + "]{3,20})",
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?»?\\s*([" + NICK_CHARS + "]{2,24})\\s+(?:был\\s+)?(забанен|замучен|кикнут|предупрежд[её]н)\\s+(?:по\\s+(?:айпи|ip)\\s+)?([А-Яа-яЁёA-Za-z]+)\\s+([" + NICK_CHARS + "]{2,24})",
             Pattern.CASE_INSENSITIVE
     );
 
     private static final Pattern LIST_PASSIVE_PATTERN = Pattern.compile(
-            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:#\\d+\\s*)?(?:Игрок\\s+)?([" + NICK_CHARS + "]{3,20})\\s+(?:был\\s+)?(забанен|замучен|кикнут|предупрежд[её]н)\\s+(?:([А-Яа-яЁёA-Za-z]+)\\s+)?([" + NICK_CHARS + "]{3,20})",
-            Pattern.CASE_INSENSITIVE
+            "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:#\\d+\\s*)?(?:Игрок\\s+)?([" + NICK_CHARS + "]{2,24})\\s+(?:был\\s+)?(забанен|замучен|кикнут|предупрежд[её]н)\\s+(?:по\\s+(?:айпи|ip)\\s+)?(?:([А-Яа-яЁёA-Za-z]+)\\s+)?([" + NICK_CHARS + "]{2,24})",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
     private static final Pattern LIST_ACTIVE_PATTERN = Pattern.compile(
             "(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:#\\d+\\s*)?(?:\\[[^\\]]+\\]\\s*)?(?:([А-Яа-яЁёA-Za-z]+)\\s+)?([" + NICK_CHARS + "]{3,20})\\s+(забанил|замутил|кикнул|предупредил)\\s+(?:игрока\\s+)?([" + NICK_CHARS + "]{3,20})",
-            Pattern.CASE_INSENSITIVE
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
     private static final Pattern JOIN_MSG_PATTERN = Pattern.compile(
@@ -417,7 +417,7 @@ public class AutoModerClient implements ClientModInitializer {
     private static final Pattern CHEAT_CONFESSION_51 = Pattern.compile(
             "(?:\\b(?:я|у\\s*меня)\\s+(?:с\\s+)?(?:читами|софтом|чит|софт|киллаур\\S*|акб|флай\\S*|иксрей\\S*|xray|целест\\S*|нурсултан\\S*|акриен\\S*|дельта\\S*|экспенсив\\S*|expensive|impact|wurst|baritone|баритон\\S*)\\b)|" +
             "(?:\\b(?:юзаю|использую|включил|скачал|играю\\s+с)\\s+(?:читы|чит|софт|киллаур\\S*|акб|иксрей\\S*|xray|флай\\S*)\\b)",
-            Pattern.CASE_INSENSITIVE
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
     private static final Pattern STAFF_INSULT_62 = Pattern.compile(
@@ -425,13 +425,13 @@ public class AutoModerClient implements ClientModInitializer {
             "(?:даун\\S*|еблан\\S*|ебан\\S*|пидор\\S*|пидр\\S*|шлюх\\S*|шалав\\S*|сук\\S*|мраз\\S*|хуй\\S*|хуе\\S*|хуи\\S*|бля\\S*|конч\\S*|уеб\\S*|уёб\\S*|гандон\\S*|гондон\\S*|чмо\\S*|лох\\S*|тварь\\S*|дебил\\S*|идиот\\S*|мудак\\S*|клоун\\S*|бездар\\S*|сос\\S*|туп\\S*|позор\\S*|слаб\\S*|нищ\\S*|бомж\\S*|подсос\\S*|шестерк\\S*|шестёрк\\S*|продажн\\S*|гнил\\S*|крыс\\S*|псина\\S*|шавк\\S*))|" +
             "(?:(?:даун\\S*|еблан\\S*|ебан\\S*|пидор\\S*|пидр\\S*|шлюх\\S*|шалав\\S*|сук\\S*|мраз\\S*|хуй\\S*|хуе\\S*|хуи\\S*|бля\\S*|конч\\S*|уеб\\S*|уёб\\S*|гандон\\S*|гондон\\S*|чмо\\S*|лох\\S*|тварь\\S*|дебил\\S*|идиот\\S*|мудак\\S*|клоун\\S*|бездар\\S*|сос\\S*|туп\\S*|позор\\S*|слаб\\S*|нищ\\S*|бомж\\S*|подсос\\S*|шестерк\\S*|шестёрк\\S*|продажн\\S*|гнил\\S*|крыс\\S*|псина\\S*|шавк\\S*).*?" +
             "\\b(?:модер\\S*|хелпер\\S*|админ\\S*|куратор\\S*|персонал\\S*|стафф\\S*|staff|moder\\S*|helper\\S*|admin\\S*)\\b)",
-            Pattern.CASE_INSENSITIVE
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
     private static final Pattern BEGGING_73 = Pattern.compile(
             "(?:\\b(?:дайте|скиньте|подарите|выдайте|купите|киньте|проспонсируйте)\\s+(?:пж\\s+|пожалуйста\\s+)?(?:донат\\S*|привилег\\S*|кейс\\S*|рубл\\S*|монет\\S*|денег|деньги|баланс\\S*|балик\\S*|ресов|ресурс\\S*|шмот\\S*|брон\\S*|меч\\S*|тотем\\S*|шар\\S*|элитр\\S*))|" +
             "(?:\\bкто\\s+(?:даст|скинет|подарит|купит)\\s+(?:донат\\S*|кейс\\S*|монет\\S*|денег|деньги|балик\\S*|ресов|шмот\\S*))",
-            Pattern.CASE_INSENSITIVE
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
     private static final Pattern WARP_CLAN_PROMO_98 = Pattern.compile(
@@ -444,7 +444,7 @@ public class AutoModerClient implements ClientModInitializer {
             "(?:https?://)?(?:t\\.me|telegram\\.me|tg://|discord\\.gg|discord\\.com/invite|dsc\\.gg)/[A-Za-z0-9_\\-+]+|" +
             "(?:\\b(?:тгк|телеграм\\S*|телега|дс|дискорд\\S*)\\b.*?(?:подпис\\S*|заход\\S*|залет\\S*|вступай\\S*|ссылк\\S*|@\\w{4,}))|" +
             "(?:(?:подпис\\S*|заход\\S*|залет\\S*|вступай\\S*|ссылк\\S*|@\\w{4,}).*?\\b(?:тгк|телеграм\\S*|телега|дс|дискорд\\S*)\\b)",
-            Pattern.CASE_INSENSITIVE
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
     private static final Pattern PROMO_MC_SERVER_75 = Pattern.compile(
@@ -459,7 +459,7 @@ public class AutoModerClient implements ClientModInitializer {
             "(?:говн\\S*|хуйн\\S*|хует\\S*|помойк\\S*|параш\\S*|кал\\b|дерьм\\S*|мусор\\S*|уебищ\\S*|уёбищ\\S*|дрисн\\S*|шлак\\S*|сдох\\S*))|" +
             "(?:(?:говн\\S*|хуйн\\S*|хует\\S*|помойк\\S*|параш\\S*|дерьм\\S*|мусор\\S*|уебищ\\S*|уёбищ\\S*|дрисн\\S*|шлак\\S*).*?" +
             "\\b(?:серв\\S*|сервер\\S*|проект\\S*|масед\\S*|mased\\S*|mw|мв)\\b)",
-            Pattern.CASE_INSENSITIVE
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
     private static final Pattern FAMILY_INSULT_63 = Pattern.compile(
@@ -478,7 +478,7 @@ public class AutoModerClient implements ClientModInitializer {
             "сестр\\S*|брат\\S*|родн\\S*|семь\\S*|дед\\S*|бабк\\S*|бабуш\\S*|родител\\S*|отчим\\S*|мачех\\S*|предк\\S*)\\b)|" +
             "(?:\\b(?:mq|мкью|мкю|эмкью|мать\\s*ебал|маму\\s*ебал|ебал\\s*мать|ебал\\s*маму|мать\\s*в\\s*канаве|без\\s*матери|" +
             "сын\\s*шлюхи|сын\\s*шалавы|сын\\s*бляди|сын\\s*собаки|сын\\s*говна|сын\\s*дерьма|сын\\s*фермера|безмамн\\S*)\\b)",
-            Pattern.CASE_INSENSITIVE
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
     private static final Pattern INSULT_HUMILIATION_THREAT_61 = Pattern.compile(
@@ -492,7 +492,9 @@ public class AutoModerClient implements ClientModInitializer {
             "кретин\\S*|идиот\\S*|придурок\\S*|придур\\S*|мудак\\S*|мудил\\S*|мудозвон\\S*|мудачь\\S*|" +
             "сучар\\S*|сук[аи]\\b|сучк\\S*|псина\\S*|шавка\\S*|чушк\\S*|чухан\\S*|петух\\S*|петушар\\S*|кукарек\\S*|" +
             "гавноед\\S*|говноед\\S*|хуеглот\\S*|пиздобол\\S*|пиздабол\\S*|залуп\\S*|конч\\S*|кончен\\S*|" +
-            "опущен\\S*|терпил\\S*|соси\\S*|отсос\\S*|хуй\\s*соси|пошел\\s*нахуй|пошёл\\s*нахуй|иди\\s*нахуй|нахуй\\s*иди|" +
+            "опущен\\S*|терпил\\S*|соси\\S*|отсос\\S*|хуй\\s*соси|пнх\\b|на\\s*хуй\\S*|нахуй\\S*|" +
+            "(?:пош[её]л\\S*|пошла|пошли|иди\\S*|вали\\S*|катись\\S*|сходи\\S*|уйди\\S*|съеб\\S*|сьеб\\S*)\\s+(?:ты\\s+|вы\\s+)?(?:на\\s*хуй\\S*|нахуй\\S*|на\\s*хер\\S*|нахер\\S*)|" +
+            "(?:на\\s*хуй\\S*|нахуй\\S*|на\\s*хер\\S*|нахер\\S*)\\s+(?:пош[её]л\\S*|пошла|пошли|иди\\S*|вали\\S*|катись\\S*|сходи\\S*)|" +
             "нищ\\S*|нищеброд\\S*|бездар\\S*|клоун\\S*|лох\\S*|лошар\\S*|бомж\\S*|слит\\S*|попущ\\S*|попущен\\S*|" +
             "обоссан\\S*|обосран\\S*|беспомощ\\S*|жалк\\S*|позор\\S*|слабак\\S*|слаб\\S*|рак\\b|ракал\\S*|криворук\\S*|" +
             "подсос\\S*|шестерк\\S*|шестёрк\\S*|раб\\b|рабыня\\S*|собака\\s*сутулая|черт\\b|чёрт\\b|чертил\\S*|чепух\\S*|чепушил\\S*|" +
@@ -503,16 +505,17 @@ public class AutoModerClient implements ClientModInitializer {
             "сватн\\S*|засват\\S*|жди\\s*сват\\S*|сватом\\S*|деанон\\S*|задеанон\\S*|взломаю\\S*|снесу\\s*тебе|" +
             "ебало\\s*разобью|разобью\\s*ебало|зубы\\s*выбью|ноги\\s*переломаю|голову\\s*отрежу|повесься\\S*|захлебнись\\S*" +
             ")\\b",
-            Pattern.CASE_INSENSITIVE
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
     private static final Pattern CHAT_MSG_PATTERN = Pattern.compile(
-            "^(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:\\[[^\\]]+\\]\\s*)*(?:[^\\s⇨»:\\[\\]]+\\s+){0,4}(~?[" + NICK_CHARS + "]{3,20})(?:\\s+#[^\\s⇨»:\\[\\]]+)?\\s*(?:⇨|»|:)\\s*(.+)$"
+            "^(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:\\[[^\\]]+\\]\\s*)*(?:[^⇨»:\\n]{0,40}?\\s)?(~?[" + NICK_CHARS + "]{2,24})(?:\\s+(?:\\[[^\\]]+\\]|#[^\\s⇨»:\\[\\]]+|[^\\sA-Za-zА-Яа-яЁё0-9_⇨»:]))*\\s*(?:⇨|»|:)\\s*(.+)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
     private static final Pattern REALNAME_PATTERN = Pattern.compile(
             "^>?\\s*~?([" + NICK_CHARS + "]+)\\s+является\\s+([" + NICK_CHARS + "]+)",
-            Pattern.CASE_INSENSITIVE
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
     private static final Pattern NICK_EXTRACT_PATTERN = Pattern.compile("([" + NICK_CHARS + "]{3,20})");
