@@ -12,9 +12,9 @@ import java.util.List;
 public class AutoModerScreen extends Screen {
 
     private enum Tab {
-        MAIN("Основные"),
-        LOGS("Логи действий"),
-        CHAT("Нарушения чата"),
+        MAIN("Настройки"),
+        LOGS("Логи"),
+        CHAT("Чат"),
         STATS("Статистика");
 
         final String title;
@@ -31,7 +31,7 @@ public class AutoModerScreen extends Screen {
     private TextFieldWidget discordField;
 
     public AutoModerScreen() {
-        super(Text.literal("AutoModer — Панель управления"));
+        super(Text.literal("AutoModer"));
     }
 
     @Override
@@ -39,16 +39,16 @@ public class AutoModerScreen extends Screen {
         super.init();
         this.clearChildren();
 
-        int panelW = 360;
+        int panelW = 400;
         int left = (this.width - panelW) / 2;
-        int top = 28;
+        int top = 36;
 
         // Вкладки
         Tab[] tabs = Tab.values();
         int tabW = (panelW - (tabs.length - 1) * 4) / tabs.length;
         for (int i = 0; i < tabs.length; i++) {
             final Tab tab = tabs[i];
-            String label = (tab == currentTab ? "§e▶ " : "§7") + tab.title;
+            String label = (tab == currentTab ? "§6▶ §f" : "§7") + tab.title;
             this.addDrawableChild(ButtonWidget.builder(Text.literal(label), btn -> {
                 currentTab = tab;
                 scrollOffset = 0;
@@ -56,44 +56,44 @@ public class AutoModerScreen extends Screen {
             }).dimensions(left + i * (tabW + 4), top, tabW, 20).build());
         }
 
-        int contentTop = top + 30;
+        int contentTop = top + 28;
 
         if (currentTab == Tab.MAIN) {
             initMainTab(left, contentTop, panelW);
         } else if (currentTab == Tab.LOGS || currentTab == Tab.CHAT) {
-            this.addDrawableChild(ButtonWidget.builder(Text.literal("Очистить список"), btn -> {
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("Очистить"), btn -> {
                 if (currentTab == Tab.LOGS) {
                     AutoModerClient.actionLogs.clear();
                 } else {
                     AutoModerClient.chatViolationLogs.clear();
                 }
                 scrollOffset = 0;
-            }).dimensions(left, this.height - 52, 130, 20).build());
+            }).dimensions(left, this.height - 46, 100, 20).build());
         }
 
         // Кнопка закрытия
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("Закрыть"), btn -> this.close())
-                .dimensions(left + panelW - 90, this.height - 52, 90, 20).build());
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("Готово"), btn -> this.close())
+                .dimensions(left + panelW - 90, this.height - 46, 90, 20).build());
     }
 
     private void initMainTab(int left, int top, int panelW) {
         AutoModerClient.ModConfig cfg = AutoModerClient.config;
-        int halfW = (panelW - 8) / 2;
+        int colW = (panelW - 8) / 2;
         int y = top;
 
-        // 1. Статус мода и Авто 5.3
+        // Ряд 1: Включение мода и Авто 5.3
         this.addDrawableChild(ButtonWidget.builder(
-                Text.literal("Мод: " + (cfg.enabled ? "§aВКЛ" : "§cВЫКЛ")),
+                Text.literal("AutoModer: " + (cfg.enabled ? "§aВКЛ" : "§cВЫКЛ")),
                 btn -> {
                     if (!DatabaseManager.isAuthorized()) {
-                        AutoModerClient.info("§cСначала привяжите ник через /automoder reg <ник>");
+                        AutoModerClient.info("§cСначала привяжите ник: §e/automoder reg <ник>");
                         return;
                     }
                     cfg.enabled = !cfg.enabled;
                     AutoModerClient.saveConfig();
-                    btn.setMessage(Text.literal("Мод: " + (cfg.enabled ? "§aВКЛ" : "§cВЫКЛ")));
+                    btn.setMessage(Text.literal("AutoModer: " + (cfg.enabled ? "§aВКЛ" : "§cВЫКЛ")));
                 }
-        ).dimensions(left, y, halfW, 20).build());
+        ).dimensions(left, y, colW, 20).build());
 
         this.addDrawableChild(ButtonWidget.builder(
                 Text.literal("Авто 5.3 (/alts): " + (cfg.autoCheck53 ? "§aВКЛ" : "§cВЫКЛ")),
@@ -102,18 +102,18 @@ public class AutoModerScreen extends Screen {
                     AutoModerClient.saveConfig();
                     btn.setMessage(Text.literal("Авто 5.3 (/alts): " + (cfg.autoCheck53 ? "§aВКЛ" : "§cВЫКЛ")));
                 }
-        ).dimensions(left + halfW + 8, y, halfW, 20).build());
+        ).dimensions(left + colW + 8, y, colW, 20).build());
         y += 24;
 
-        // 2. Авто-Дон (чат + листы + /doninfo + /hist) и Чит-радар
+        // Ряд 2: Авто-Дон и Чит-радар
         this.addDrawableChild(ButtonWidget.builder(
-                Text.literal("Авто-Дон (эксп.): " + (cfg.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ")),
+                Text.literal("Авто-Дон: " + (cfg.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ")),
                 btn -> {
                     cfg.autoPunishDonators = !cfg.autoPunishDonators;
                     AutoModerClient.saveConfig();
-                    btn.setMessage(Text.literal("Авто-Дон (эксп.): " + (cfg.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ")));
+                    btn.setMessage(Text.literal("Авто-Дон: " + (cfg.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ")));
                 }
-        ).dimensions(left, y, halfW, 20).build());
+        ).dimensions(left, y, colW, 20).build());
 
         this.addDrawableChild(ButtonWidget.builder(
                 Text.literal("Чит-радар: " + (cfg.cheatRadarEnabled ? "§aВКЛ" : "§cВЫКЛ")),
@@ -122,10 +122,10 @@ public class AutoModerScreen extends Screen {
                     AutoModerClient.saveConfig();
                     btn.setMessage(Text.literal("Чит-радар: " + (cfg.cheatRadarEnabled ? "§aВКЛ" : "§cВЫКЛ")));
                 }
-        ).dimensions(left + halfW + 8, y, halfW, 20).build());
+        ).dimensions(left + colW + 8, y, colW, 20).build());
         y += 24;
 
-        // 3. Ожидание 2-й строки причины (буфер) и время ожидания
+        // Ряд 3: Ожидание причины и таймаут
         this.addDrawableChild(ButtonWidget.builder(
                 Text.literal("Ждать причину: " + (cfg.waitForReason ? "§aДА" : "§cНЕТ")),
                 btn -> {
@@ -133,7 +133,7 @@ public class AutoModerScreen extends Screen {
                     AutoModerClient.saveConfig();
                     btn.setMessage(Text.literal("Ждать причину: " + (cfg.waitForReason ? "§aДА" : "§cНЕТ")));
                 }
-        ).dimensions(left, y, halfW, 20).build());
+        ).dimensions(left, y, colW, 20).build());
 
         this.addDrawableChild(ButtonWidget.builder(
                 Text.literal("Таймаут причины: §e" + cfg.waitSeconds + "с"),
@@ -142,11 +142,11 @@ public class AutoModerScreen extends Screen {
                     AutoModerClient.saveConfig();
                     btn.setMessage(Text.literal("Таймаут причины: §e" + cfg.waitSeconds + "с"));
                 }
-        ).dimensions(left + halfW + 8, y, halfW, 20).build());
-        y += 30;
+        ).dimensions(left + colW + 8, y, colW, 20).build());
+        y += 32;
 
-        // 4. Поле ника модератора + привязка
-        nickField = new TextFieldWidget(this.textRenderer, left, y + 11, panelW - 96, 18, Text.literal("Ваш ник"));
+        // Поле ника
+        nickField = new TextFieldWidget(this.textRenderer, left, y + 11, panelW - 104, 18, Text.literal("Ваш ник"));
         nickField.setMaxLength(20);
         nickField.setText(cfg.myNick != null ? cfg.myNick : "");
         this.addDrawableChild(nickField);
@@ -154,20 +154,22 @@ public class AutoModerScreen extends Screen {
         this.addDrawableChild(ButtonWidget.builder(Text.literal("Привязать"), btn -> {
             String entered = nickField.getText().trim();
             if (!entered.isEmpty()) {
+                btn.active = false;
                 DatabaseManager.registerNickAsync(entered).thenAccept(state ->
                         MinecraftClient.getInstance().execute(() -> {
+                            btn.active = true;
                             if (state == DatabaseManager.AuthState.AUTHORIZED) {
-                                AutoModerClient.info("§aНик §e" + entered + " §aуспешно привязан!");
+                                AutoModerClient.info("§aНик §e" + entered + " §aпривязан!");
                             } else {
                                 AutoModerClient.info("§cОшибка: §e" + DatabaseManager.getDetailedStatus());
                             }
                         }));
             }
-        }).dimensions(left + panelW - 90, y + 10, 90, 20).build());
+        }).dimensions(left + panelW - 98, y + 10, 98, 20).build());
         y += 36;
 
-        // 5. Поле Discord для /ww + сохранение
-        discordField = new TextFieldWidget(this.textRenderer, left, y + 11, panelW - 96, 18, Text.literal("Discord для /ww"));
+        // Поле Discord
+        discordField = new TextFieldWidget(this.textRenderer, left, y + 11, panelW - 104, 18, Text.literal("Discord для /ww"));
         discordField.setMaxLength(36);
         discordField.setText(AutoModerClient.getDiscordNick());
         this.addDrawableChild(discordField);
@@ -179,11 +181,11 @@ public class AutoModerScreen extends Screen {
                 AutoModerClient.saveConfig();
                 AutoModerClient.info("§aДискорд для /ww сохранён: §b" + ds);
             }
-        }).dimensions(left + panelW - 90, y + 10, 90, 20).build());
+        }).dimensions(left + panelW - 98, y + 10, 98, 20).build());
         y += 38;
 
-        // 6. Синхронизация БД
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("Синхронизировать базу хелперов и заметок"), btn -> {
+        // Кнопка обновления БД
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("Обновить базу хелперов и заметок"), btn -> {
             btn.active = false;
             DatabaseManager.syncAllAsync().thenRun(() ->
                     MinecraftClient.getInstance().execute(() -> {
@@ -215,33 +217,36 @@ public class AutoModerScreen extends Screen {
 
     @Override
     public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
-        context.fill(0, 0, this.width, this.height, 0x70000000);
+        context.fill(0, 0, this.width, this.height, 0x88000000);
     }
 
     @Override
     public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
-        int panelW = 360;
+        int panelW = 400;
         int left = (this.width - panelW) / 2;
-        int top = 10;
-        int bottom = this.height - 24;
+        int top = 8;
+        int bottom = this.height - 20;
 
-        // Фон панели
-        ctx.fill(left - 8, top, left + panelW + 8, bottom, 0xD90E1117);
-        drawBorder(ctx, left - 8, top, panelW + 16, bottom - top, 0xFF334155);
+        // Классическая тёмная подложка
+        ctx.fill(left - 8, top, left + panelW + 8, bottom, 0xCC101010);
+        drawBorder(ctx, left - 8, top, panelW + 16, bottom - top, 0xFF404040);
 
-        // Заголовок
-        String statusBadge = DatabaseManager.isAuthorized()
-                ? "§a[Активен]"
-                : "§c[" + DatabaseManager.getDetailedStatus() + "]";
-        ctx.drawText(this.textRenderer, "§6§lAutoModer §r" + statusBadge, left, top + 6, 0xFFFFFFFF, true);
+        // Заголовок по центру без наложений
+        String title = "§6§lAutoModer §7v1.1";
+        ctx.drawCenteredTextWithShadow(this.textRenderer, Text.literal(title), this.width / 2, top + 5, 0xFFFFFFFF);
 
-        String bindsHint = "§8Бинды: §7" + AutoModerClient.getToggleKeyName() + " §8(вкл/выкл) | §7" + AutoModerClient.getMenuKeyName() + " §8(меню)";
-        int hintW = this.textRenderer.getWidth(bindsHint);
-        ctx.drawText(this.textRenderer, bindsHint, left + panelW - hintW, top + 6, 0xFF94A3B8, false);
+        String statusText = DatabaseManager.isAuthorized()
+                ? "§aАктивен §8| §7Ник: §f" + AutoModerClient.config.myNick
+                : "§c" + DatabaseManager.getDetailedStatus();
+        ctx.drawCenteredTextWithShadow(this.textRenderer, Text.literal(trimToWidth(statusText, panelW)), this.width / 2, top + 16, 0xFFCCCCCC);
 
         super.render(ctx, mouseX, mouseY, delta);
 
-        int contentTop = 58;
+        // Подсказка по клавишам внизу слева
+        String bindsHint = "§8Клавиши: §7" + AutoModerClient.getToggleKeyName() + " §8(вкл/выкл) | §7" + AutoModerClient.getMenuKeyName() + " §8(меню)";
+        ctx.drawText(this.textRenderer, bindsHint, left, this.height - 40, 0xFF888888, false);
+
+        int contentTop = 64;
         if (currentTab == Tab.MAIN) {
             renderMainLabels(ctx, left, contentTop);
         } else if (currentTab == Tab.LOGS) {
@@ -254,22 +259,18 @@ public class AutoModerScreen extends Screen {
     }
 
     private void renderMainLabels(DrawContext ctx, int left, int top) {
-        int nickLabelY = top + 78;
-        int dsLabelY = top + 114;
-        ctx.drawText(this.textRenderer, "§7Ваш игровой ник (для БД и проверки 9.8):", left, nickLabelY, 0xFFCBD5E1, false);
-        ctx.drawText(this.textRenderer, "§7Ваш Discord (подставляется в /ww):", left, dsLabelY, 0xFFCBD5E1, false);
-
-        int infoY = top + 178;
+        ctx.drawText(this.textRenderer, "§7Игровой ник (для БД и защиты 9.8):", left, top + 80, 0xFFCCCCCC, false);
+        ctx.drawText(this.textRenderer, "§7Ваш Discord (для /ww):", left, top + 116, 0xFFCCCCCC, false);
         ctx.drawText(this.textRenderer,
-                "§8Хелперов в базе: §7" + DatabaseManager.getHelpersSnapshot().size()
-                        + "   §8Общих заметок: §7" + DatabaseManager.getAllNotesSnapshot().size(),
-                left, infoY, 0xFF94A3B8, false);
+                "§8База данных: §7" + DatabaseManager.getHelpersSnapshot().size()
+                        + " хелперов, " + DatabaseManager.getAllNotesSnapshot().size() + " заметок",
+                left, top + 178, 0xFF888888, false);
     }
 
     private void renderActionLogs(DrawContext ctx, int left, int top, int width, int maxY) {
         List<AutoModerClient.ActionLogEntry> logs = AutoModerClient.actionLogs;
         if (logs.isEmpty()) {
-            ctx.drawText(this.textRenderer, "§7Журнал выполненных команд пуст.", left, top + 6, 0xFF94A3B8, false);
+            ctx.drawText(this.textRenderer, "§7Лог действий пока пуст.", left, top + 6, 0xFF999999, false);
             return;
         }
 
@@ -286,7 +287,7 @@ public class AutoModerScreen extends Screen {
     private void renderChatLogs(DrawContext ctx, int left, int top, int width, int maxY) {
         List<AutoModerClient.ChatViolationEntry> logs = AutoModerClient.chatViolationLogs;
         if (logs.isEmpty()) {
-            ctx.drawText(this.textRenderer, "§7Нарушений в чате пока не зафиксировано.", left, top + 6, 0xFF94A3B8, false);
+            ctx.drawText(this.textRenderer, "§7Нарушений в чате не зафиксировано.", left, top + 6, 0xFF999999, false);
             return;
         }
 
@@ -306,18 +307,18 @@ public class AutoModerScreen extends Screen {
         AutoModerClient.ModConfig cfg = AutoModerClient.config;
 
         int y = top + 6;
-        ctx.fill(left, y, left + width, y + 66, 0x801E293B);
-        drawBorder(ctx, left, y, width, 66, 0xFF475569);
-        ctx.drawText(this.textRenderer, "§6§lСтатистика за день §8(" + cfg.statsDayKey + ")", left + 8, y + 6, 0xFFFFFFFF, false);
-        ctx.drawText(this.textRenderer, "§7Онлайн в игре: §b" + AutoModerClient.formatDurationRussian(cfg.dailyPlaytimeMs), left + 8, y + 22, 0xFFE2E8F0, false);
-        ctx.drawText(this.textRenderer, "§7Баны: §c" + cfg.dailyBans + "   §7Муты: §e" + cfg.dailyMutes + "   §7Проверки (/ww): §a" + cfg.dailyChecks, left + 8, y + 38, 0xFFE2E8F0, false);
+        ctx.fill(left, y, left + width, y + 64, 0x801A1A1A);
+        drawBorder(ctx, left, y, width, 64, 0xFF404040);
+        ctx.drawText(this.textRenderer, "§6Статистика за день §8(" + cfg.statsDayKey + ")", left + 8, y + 6, 0xFFFFFFFF, false);
+        ctx.drawText(this.textRenderer, "§7Онлайн: §b" + AutoModerClient.formatDurationRussian(cfg.dailyPlaytimeMs), left + 8, y + 22, 0xFFE2E8F0, false);
+        ctx.drawText(this.textRenderer, "§7Баны: §c" + cfg.dailyBans + "   §7Муты: §e" + cfg.dailyMutes + "   §7Проверки: §a" + cfg.dailyChecks, left + 8, y + 38, 0xFFE2E8F0, false);
 
-        y += 78;
-        ctx.fill(left, y, left + width, y + 66, 0x801E293B);
-        drawBorder(ctx, left, y, width, 66, 0xFF475569);
-        ctx.drawText(this.textRenderer, "§6§lСтатистика за неделю §8(" + cfg.statsWeekKey + ")", left + 8, y + 6, 0xFFFFFFFF, false);
-        ctx.drawText(this.textRenderer, "§7Онлайн в игре: §b" + AutoModerClient.formatDurationRussian(cfg.weeklyPlaytimeMs), left + 8, y + 22, 0xFFE2E8F0, false);
-        ctx.drawText(this.textRenderer, "§7Баны: §c" + cfg.weeklyBans + "   §7Муты: §e" + cfg.weeklyMutes + "   §7Проверки (/ww): §a" + cfg.weeklyChecks, left + 8, y + 38, 0xFFE2E8F0, false);
+        y += 74;
+        ctx.fill(left, y, left + width, y + 64, 0x801A1A1A);
+        drawBorder(ctx, left, y, width, 64, 0xFF404040);
+        ctx.drawText(this.textRenderer, "§6Статистика за неделю §8(" + cfg.statsWeekKey + ")", left + 8, y + 6, 0xFFFFFFFF, false);
+        ctx.drawText(this.textRenderer, "§7Онлайн: §b" + AutoModerClient.formatDurationRussian(cfg.weeklyPlaytimeMs), left + 8, y + 22, 0xFFE2E8F0, false);
+        ctx.drawText(this.textRenderer, "§7Баны: §c" + cfg.weeklyBans + "   §7Муты: §e" + cfg.weeklyMutes + "   §7Проверки: §a" + cfg.weeklyChecks, left + 8, y + 38, 0xFFE2E8F0, false);
     }
 
     private String trimToWidth(String text, int maxWidth) {
