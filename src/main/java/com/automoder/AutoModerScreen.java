@@ -214,9 +214,12 @@ public class AutoModerScreen extends Screen {
     }
 
     @Override
-    public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
-        this.renderBackground(ctx, mouseX, mouseY, delta);
+    public void renderBackground(DrawContext context, int mouseX, int mouseY, float delta) {
+        context.fill(0, 0, this.width, this.height, 0x70000000);
+    }
 
+    @Override
+    public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
         int panelW = 360;
         int left = (this.width - panelW) / 2;
         int top = 10;
