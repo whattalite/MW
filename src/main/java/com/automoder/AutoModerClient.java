@@ -427,7 +427,8 @@ public class AutoModerClient implements ClientModInitializer {
         final String targetNick;
         final List<String> alts = new ArrayList<>();
         int index = 0;
-        boolean altsReceived = false;
+        boolean waitingForAltsList = true;
+        boolean legendSeen = false;
         boolean activeBanFound = false;
         String bannedAltNick = "";
         long deadlineMs;
@@ -439,8 +440,9 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     private static Pending53Check pending53Check = null;
-    private static final Pattern ALTS_LINE_PATTERN = Pattern.compile(
-            "(?:Аккаунты|Твинки|Ники)\\s+игрока\\s+[" + NICK_CHARS + "]{2,24}\\s*:\\s*(.+)$",
+
+    private static final Pattern SCAN_PLAYER_HEADER_PATTERN = Pattern.compile(
+            "Сканируем\\s+игрока\\s+([" + NICK_CHARS + "]{2,24})(?:,\\s*(\\d+)\\s+адрес)?",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
@@ -805,6 +807,11 @@ public class AutoModerClient implements ClientModInitializer {
 
         // 1. Скопирована строка наказания от донатера
         if (tryHandleIncomingChatOrListDonatorPunish(clean, now)) {
+            return;
+        }
+
+        // 1.5. Скопирован вывод /alts ("Сканируем игрока ...")
+        if (tryStart53FromScanText(clean, now)) {
             return;
         }
 
