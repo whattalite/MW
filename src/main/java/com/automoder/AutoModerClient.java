@@ -253,18 +253,32 @@ public class AutoModerClient implements ClientModInitializer {
         final String overrideRuleWithDetails;
         final String details;
         final String targetPort;
+        final String offenseDate;
+        final boolean victimAlreadyRevoked;
         long deadlineMs;
         boolean headerSeen = false;
         boolean alreadyPunished = false;
         String existingPunishInfo = "";
 
-        PendingDonatorHistVerify(String donatorNick, String victimNick, DonatorActionType actionType, String overrideRuleWithDetails, String details, String targetPort, long deadlineMs) {
+        PendingDonatorHistVerify(
+                String donatorNick,
+                String victimNick,
+                DonatorActionType actionType,
+                String overrideRuleWithDetails,
+                String details,
+                String targetPort,
+                String offenseDate,
+                boolean victimAlreadyRevoked,
+                long deadlineMs
+        ) {
             this.donatorNick = donatorNick;
             this.victimNick = victimNick;
             this.actionType = actionType;
             this.overrideRuleWithDetails = overrideRuleWithDetails;
             this.details = details;
             this.targetPort = targetPort;
+            this.offenseDate = offenseDate;
+            this.victimAlreadyRevoked = victimAlreadyRevoked;
             this.deadlineMs = deadlineMs;
         }
     }
@@ -365,6 +379,47 @@ public class AutoModerClient implements ClientModInitializer {
     private static final Pattern RULE_53_PATTERN = Pattern.compile("(?<![\\d.])5\\.3(?![\\d.])");
     private static final Pattern RULE_98_PATTERN = Pattern.compile("(?<![\\d.])9\\.8(?![\\d.])");
     private static final Pattern DONATOR_PUNISH_RULE_PATTERN = Pattern.compile("(?<![\\d.])5\\.(?:12|13|14|15)(?![\\d.])");
+    private static final Pattern HIST_OWNER_HEADER_PATTERN = Pattern.compile(
+            "Список\\s+наказаний,\\s+полученных\\s+игроком\\s+([" + NICK_CHARS + "]{2,24})",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+
+    private static String lastListOffenseDate = null;
+    private static boolean lastListAlreadyRevoked = false;
+
+    private static String extractPunishDate(String text) {
+        Matcher m = PUNISH_DATE_PATTERN.matcher(text);
+        return m.find() ? m.group(1) : null;
+    }
+
+    private void startDonatorHistVerification(
+            String donatorNick,
+            String victimNick,
+            DonatorActionType actionType,
+            String overrideRuleWithDetails,
+            String details,
+            String targetPort,
+            long now
+    ) {
+        startDonatorHistVerification(
+                donatorNick,
+                victimNick,
+                actionType,
+                overrideRuleWithDetails,
+                details,
+                targetPort,
+                lastListOffenseDate,
+                lastListAlreadyRevoked,
+                now
+        );
+    }
+
+    private static final Pattern PUNISH_DATE_PATTERN = Pattern.compile(
+            "\\b(\\d{2}\\.\\d{2}\\.\\d{4})\\b"
+    );
+
+    private static final DateTimeFormatter SERVER_DATE_FMT = DateTimeFormatter.ofPattern("dd.MM.yyyy");
+    private static long ignoreListParsingUntilMs = 0;
     private static final Pattern COMPACT_CHAT_SPAM_COUNT = Pattern.compile("\\(x([2-9]|\\d{2,})\\)\\s*$");
 
     private static final Pattern SEEN_MINUTES_PATTERN = Pattern.compile(
@@ -1486,6 +1541,15 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     private boolean tryHandleIncomingChatOrListDonatorPunish(String raw, long now) {
+        // --- ЗАЩИТА: не парсим строки чужого /hist как /banlist ---
+        if (HIST_OWNER_HEADER_PATTERN.matcher(raw).find()) {
+            ignoreListParsingUntilMs = now + 1500L;
+            return false;
+        }
+        if (now < ignoreListParsingUntilMs) {
+            return false;
+        }
+
         String port = extractServerPort(raw);
 
         // 1. Если ждём 2-ю строку с "Причина: ..." для только что пойманного заголовка
@@ -1599,10 +1663,17 @@ public class AutoModerClient implements ClientModInitializer {
                 }
 
                 markAutoDonatorHandled(issuerNick, victimNick, now);
+                String offenseDate = extractPunishDate(raw);
+                boolean alreadyRevoked = lower.contains("[отменено]") || lower.contains("[истек]");
+
                 if (reason.isEmpty()) {
-                    startDonatorHistVerification(issuerNick, victimNick, actionType, null, "из листа (без причины)", port, now);
+                    startDonatorHistVerification(issuerNick, victimNick, actionType, null, "из листа (без причины)", port, offenseDate, alreadyRevoked, now);
                 } else {
+                    lastListOffenseDate = offenseDate;
+                    lastListAlreadyRevoked = alreadyRevoked;
                     routeDonatorPunishmentWithSpecialChecks(issuerNick, victimNick, actionType, reason, port, now);
+                    lastListOffenseDate = null;
+                    lastListAlreadyRevoked = false;
                 }
                 return true;
             }
@@ -1712,11 +1783,24 @@ public class AutoModerClient implements ClientModInitializer {
         startDonatorHistVerification(donatorNick, victimNick, actionType, null, "некорректная причина «" + reason + "»", targetPort, now);
     }
 
-    // Шаг финальной проверки /hist <донатер>: убеждаемся, что донатера ещё не наказали за это нарушение
-    private void startDonatorHistVerification(String donatorNick, String victimNick, DonatorActionType actionType, String overrideRuleWithDetails, String details, String targetPort, long now) {
+    private void startDonatorHistVerification(
+            String donatorNick,
+            String victimNick,
+            DonatorActionType actionType,
+            String overrideRuleWithDetails,
+            String details,
+            String targetPort,
+            String offenseDate,
+            boolean victimAlreadyRevoked,
+            long now
+    ) {
         if (pendingDonatorHistVerify != null) {
             return;
         }
+        String resolvedDate = (offenseDate != null && !offenseDate.isEmpty())
+                ? offenseDate
+                : LocalDate.now().format(SERVER_DATE_FMT);
+
         pendingDonatorHistVerify = new PendingDonatorHistVerify(
                 donatorNick,
                 victimNick,
@@ -1724,9 +1808,11 @@ public class AutoModerClient implements ClientModInitializer {
                 overrideRuleWithDetails,
                 details,
                 targetPort,
-                now + 2400L
+                resolvedDate,
+                victimAlreadyRevoked,
+                now + 2600L
         );
-        info("§e[Авто-Дон] §7Проверяю §b/hist " + donatorNick + " §7перед выдачей наказания...");
+        info("§e[Авто-Дон] §7Проверяю §b/hist " + donatorNick + " §7(ищу §e" + actionType.ruleCode + "§7 за §e" + resolvedDate + "§7)...");
         enqueueCommand("hist " + donatorNick);
     }
 
@@ -1737,23 +1823,44 @@ public class AutoModerClient implements ClientModInitializer {
         String lower = raw.toLowerCase(Locale.ROOT);
         String donatorLower = v.donatorNick.toLowerCase(Locale.ROOT);
 
-        if (lower.contains("история наказаний") || lower.contains("наказания игрока")) {
-            if (lower.contains(donatorLower)) {
+        Matcher histHeaderM = HIST_OWNER_HEADER_PATTERN.matcher(raw);
+        if (histHeaderM.find()) {
+            ignoreListParsingUntilMs = now + 1500L;
+            if (histHeaderM.group(1).equalsIgnoreCase(v.donatorNick)) {
                 v.headerSeen = true;
-                v.deadlineMs = now + 750L;
+                v.deadlineMs = now + 850L;
             }
             return true;
         }
 
-        if (lower.contains(donatorLower) || v.headerSeen) {
-            // Проверяем, не выдавали ли донатеру уже наказание по 5.12 / 5.13 / 5.14 / 5.15
-            if (DONATOR_PUNISH_RULE_PATTERN.matcher(raw).find()
-                    && (lower.contains("забанен") || lower.contains("забанил") || lower.contains("бан"))) {
-                v.alreadyPunished = true;
-                v.existingPunishInfo = raw.length() > 60 ? raw.substring(0, 59) + "…" : raw;
-                finalizeDonatorHistVerify();
-                return true;
+        if (v.headerSeen || lower.startsWith("- " + donatorLower + " ")) {
+            ignoreListParsingUntilMs = now + 1200L;
+            v.deadlineMs = now + 750L;
+
+            // Ищем строго соответствующий пункт правила (5.12 для бана, 5.13 для мута, 5.14 для кика, 5.15 для варна)
+            Pattern expectedRulePattern = Pattern.compile("(?<![\\d.])" + Pattern.quote(v.actionType.ruleCode) + "(?![\\d.])");
+            if (expectedRulePattern.matcher(raw).find()) {
+                boolean isActive = lower.contains("[активен]");
+                String todayStr = LocalDate.now().format(SERVER_DATE_FMT);
+
+                String entryDate = null;
+                Matcher dateM = PUNISH_DATE_PATTERN.matcher(raw);
+                if (dateM.find()) {
+                    entryDate = dateM.group(1);
+                }
+
+                boolean isSameRecentDay = entryDate != null
+                        && (entryDate.equals(v.offenseDate) || entryDate.equals(todayStr));
+
+                // Засчитываем только если наказание СЕЙЧАС активно ИЛИ выдано сегодня / в день нарушения
+                if (isActive || isSameRecentDay) {
+                    v.alreadyPunished = true;
+                    v.existingPunishInfo = (isActive ? "[активен] " : "[сегодня " + entryDate + "] ") + v.actionType.ruleCode;
+                }
             }
+            // Не завершаем проверку на первой строке — дочитываем всю страницу /hist до конца,
+            // чтобы ни одна строка из /hist не попала в парсер /banlist
+            return true;
         }
 
         return false;
@@ -1765,7 +1872,7 @@ public class AutoModerClient implements ClientModInitializer {
         if (v == null) return;
 
         if (v.alreadyPunished) {
-            info("§a[Авто-Дон] §7В §b/hist " + v.donatorNick + " §7уже найдено наказание (5.12–5.15) — повторная выдача отменена.");
+            info("§a[Авто-Дон] §7В §b/hist " + v.donatorNick + " §7найдено актуальное наказание (§e" + v.existingPunishInfo + "§7) — повторный бан отменён.");
             return;
         }
 
@@ -1775,9 +1882,18 @@ public class AutoModerClient implements ClientModInitializer {
             info("§c[Авто-Дон] §e" + v.donatorNick + " §7(" + v.details + ") → §c/" + banCmd);
             recordActionLog(v.donatorNick, v.overrideRuleWithDetails, "/" + banCmd);
             enqueueCommand(banCmd);
-            enqueueRevokePunishment(v.victimNick, v.actionType, v.targetPort);
+            if (!v.victimAlreadyRevoked) {
+                enqueueRevokePunishment(v.victimNick, v.actionType, v.targetPort);
+            }
         } else {
-            issueDonatorPunishment(v.donatorNick, v.victimNick, v.actionType, v.details, v.targetPort);
+            String portSuffix = (v.targetPort != null && !v.targetPort.isEmpty()) ? " server:" + v.targetPort : "";
+            String banCmd = "ban " + v.donatorNick + " " + v.actionType.duration + " " + v.actionType.ruleCode + portSuffix;
+            info("§c[Авто-Дон] §e" + v.donatorNick + " §7(" + v.details + ") → §c/" + banCmd);
+            recordActionLog(v.donatorNick, v.actionType.ruleCode, "/" + banCmd);
+            enqueueCommand(banCmd);
+            if (!v.victimAlreadyRevoked) {
+                enqueueRevokePunishment(v.victimNick, v.actionType, v.targetPort);
+            }
         }
     }
 
