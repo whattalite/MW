@@ -1419,10 +1419,6 @@ public class AutoModerClient implements ClientModInitializer {
         }
     }
 
-    // =========================================================================
-    // АВТО 5.3 (/ALTS)
-    // =========================================================================
-
     private boolean tryStart53FromScanText(String text, long now) {
         Matcher scanM = SCAN_PLAYER_HEADER_PATTERN.matcher(text);
         if (!scanM.find()) return false;
@@ -1430,32 +1426,11 @@ public class AutoModerClient implements ClientModInitializer {
         String targetNick = scanM.group(1);
         if (isSystemOrStaffIssuer("", targetNick)) return true;
 
-        Pending53Check check = new Pending53Check(targetNick, now + 2600L);
-        java.util.Set uniqueNicks = new java.util.LinkedHashSet();
-
-        String afterHeader = text.substring(scanM.end());
-        String[] lines = afterHeader.split("\\R");
-        for (String line : lines) {
-            String trimmed = line.trim();
-            if (trimmed.isEmpty()) continue;
-            if (trimmed.contains("[Онлайн]") || trimmed.contains("[Оффлайн]") || trimmed.contains("[Забанен]")) {
-                continue;
-            }
-            for (String token : trimmed.split("[,\\s]+")) {
-                String cleanNick = token.replaceAll("^\\[\\d{2}:\\d{2}:\\d{2}\\]", "").trim();
-                if (cleanNick.matches("[" + NICK_CHARS + "]{2,24}")) {
-                    uniqueNicks.add(cleanNick);
-                }
-            }
-        }
-
-        uniqueNicks.add(targetNick);
-        check.alts.addAll(uniqueNicks);
-        check.waitingForAltsList = false;
-
-        pending53Check = check;
-        info("§e[Авто 5.3] §7Проверяю твинки игрока §e" + targetNick + " §7(" + check.alts.size() + " шт.)...");
-        enqueueCommand("hist " + check.alts.get(0));
+        String cmd = "ban " + targetNick + " 5.3 server:surv";
+        info("§c[Буфер 5.3] §7Выдаю бан §e" + targetNick + " §7→ §c/" + cmd);
+        incrementBanStat();
+        recordActionLog(targetNick, "5.3", "/" + cmd);
+        enqueueCommand(cmd);
         return true;
     }
 
