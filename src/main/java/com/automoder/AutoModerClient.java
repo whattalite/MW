@@ -307,11 +307,9 @@ public class AutoModerClient implements ClientModInitializer {
             try {
                 int major = Integer.parseInt(parts[0]);
                 int minor = Integer.parseInt(parts[1]);
-                // Общий запрет 1.0–5.0 для всех наказаний
                 if ((major >= 1 && major <= 4) || (major == 5 && minor == 0)) {
                     return true;
                 }
-                // Диапазон 9.1–10.0 для кика и варна
                 if (forbid91To100 && ((major == 9 && minor >= 1) || (major == 10 && minor == 0))) {
                     return true;
                 }
@@ -548,6 +546,7 @@ public class AutoModerClient implements ClientModInitializer {
 
     private void registerCommands() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
+            // Основная команда /automoder
             dispatcher.register(ClientCommandManager.literal("automoder")
                     .executes(ctx -> {
                         MinecraftClient.getInstance().execute(() ->
@@ -581,21 +580,13 @@ public class AutoModerClient implements ClientModInitializer {
                             .then(ClientCommandManager.argument("nick", word())
                                     .then(ClientCommandManager.argument("text", greedyString())
                                             .executes(ctx -> {
-                                                String target = getString(ctx, "nick");
-                                                String text = getString(ctx, "text");
-                                                String author = (config.myNick != null && !config.myNick.isBlank()) ? config.myNick : "Staff";
-                                                DatabaseManager.saveSharedNoteAsync(target, text, author).thenAccept(ok ->
-                                                        MinecraftClient.getInstance().execute(() ->
-                                                                info(ok ? "§aЗаметка для §e" + target + " §aсохранена." : "§cНе удалось сохранить заметку.")));
+                                                saveNoteFromCommand(getString(ctx, "nick"), getString(ctx, "text"));
                                                 return 1;
                                             }))))
                     .then(ClientCommandManager.literal("delnote")
                             .then(ClientCommandManager.argument("nick", word())
                                     .executes(ctx -> {
-                                        String target = getString(ctx, "nick");
-                                        DatabaseManager.deleteSharedNoteAsync(target).thenAccept(ok ->
-                                                MinecraftClient.getInstance().execute(() ->
-                                                        info(ok ? "§aЗаметка для §e" + target + " §aудалена." : "§cОшибка удаления.")));
+                                        deleteNoteFromCommand(getString(ctx, "nick"));
                                         return 1;
                                     })))
                     .then(ClientCommandManager.literal("admin")
@@ -626,6 +617,47 @@ public class AutoModerClient implements ClientModInitializer {
                                                     })))))
             );
 
+            // Система /note, /delnote, /notes
+            dispatcher.register(ClientCommandManager.literal("note")
+                    .then(ClientCommandManager.argument("nick", word())
+                            .executes(ctx -> {
+                                String target = getString(ctx, "nick").trim();
+                                DatabaseManager.PlayerNote note = DatabaseManager.getNote(target);
+                                if (note == null) {
+                                    info("§7Заметок для игрока §e" + target + " §7не найдено.");
+                                } else {
+                                    info("§d[Заметка] §e" + note.nick() + "§7: §f" + note.text() + " §8(от " + note.author() + ")");
+                                }
+                                return 1;
+                            })
+                            .then(ClientCommandManager.argument("text", greedyString())
+                                    .executes(ctx -> {
+                                        saveNoteFromCommand(getString(ctx, "nick"), getString(ctx, "text"));
+                                        return 1;
+                                    }))));
+
+            dispatcher.register(ClientCommandManager.literal("delnote")
+                    .then(ClientCommandManager.argument("nick", word())
+                            .executes(ctx -> {
+                                deleteNoteFromCommand(getString(ctx, "nick"));
+                                return 1;
+                            })));
+
+            dispatcher.register(ClientCommandManager.literal("notes")
+                    .executes(ctx -> {
+                        Map<String, DatabaseManager.PlayerNote> notes = DatabaseManager.getAllNotesSnapshot();
+                        if (notes.isEmpty()) {
+                            info("§7Список заметок пуст.");
+                            return 1;
+                        }
+                        info("§d§lАктивные заметки на игроков (" + notes.size() + "):");
+                        for (DatabaseManager.PlayerNote n : notes.values()) {
+                            info("§8• §e" + n.nick() + "§7: §f" + n.text() + " §8(" + n.author() + ")");
+                        }
+                        return 1;
+                    }));
+
+            // Лог нарушений чата /qq
             dispatcher.register(ClientCommandManager.literal("qq")
                     .executes(ctx -> {
                         java.util.List snapshot;
@@ -648,6 +680,7 @@ public class AutoModerClient implements ClientModInitializer {
                         return 1;
                     }));
 
+            // Проверка на читы /ww и /wwban
             dispatcher.register(ClientCommandManager.literal("ww")
                     .then(ClientCommandManager.argument("nick", word())
                             .executes(ctx -> {
@@ -665,6 +698,34 @@ public class AutoModerClient implements ClientModInitializer {
                                         return 1;
                                     }))));
         });
+    }
+
+    public static void saveNoteFromCommand(String target, String text) {
+        if (target == null || target.isBlank() || text == null || text.isBlank()) return;
+        String cleanTarget = target.trim();
+        String cleanText = text.trim();
+        String author = (config.myNick != null && !config.myNick.isBlank()) ? config.myNick : "Staff";
+        DatabaseManager.saveSharedNoteAsync(cleanTarget, cleanText, author).thenAccept(ok ->
+                MinecraftClient.getInstance().execute(() -> {
+                    if (ok) {
+                        info("§a[Заметка] §7Сохранено для §e" + cleanTarget + "§7: §f" + cleanText);
+                    } else {
+                        info("§c[Заметка] §7Не удалось сохранить заметку в базу.");
+                    }
+                }));
+    }
+
+    public static void deleteNoteFromCommand(String target) {
+        if (target == null || target.isBlank()) return;
+        String cleanTarget = target.trim();
+        DatabaseManager.deleteSharedNoteAsync(cleanTarget).thenAccept(ok ->
+                MinecraftClient.getInstance().execute(() -> {
+                    if (ok) {
+                        info("§e[Заметка] §7Заметка для §e" + cleanTarget + " §7удалена.");
+                    } else {
+                        info("§c[Заметка] §7Ошибка удаления или заметка не найдена.");
+                    }
+                }));
     }
 
     public static void startCheatCheck(String targetNick) {
@@ -752,7 +813,6 @@ public class AutoModerClient implements ClientModInitializer {
                 }
             }
 
-            // Очередь отправки команд и обычных сообщений в чат с антиспам-задержкой
             if (client.getNetworkHandler() != null && (now - lastCommandSentMs) >= 650L) {
                 if (!commandQueue.isEmpty()) {
                     String cmd = commandQueue.poll();
@@ -769,7 +829,7 @@ public class AutoModerClient implements ClientModInitializer {
                 }
             }
 
-            // Тик активной проверки /ww (таймер 5:00 и /seen каждые 30 сек)
+            // Тик активной проверки /ww
             if (activeCheatCheck != null) {
                 if ((now - activeCheatCheck.lastSeenCheckMs) >= 30_000L && !activeCheatCheck.targetLeftServer) {
                     activeCheatCheck.lastSeenCheckMs = now;
@@ -790,14 +850,12 @@ public class AutoModerClient implements ClientModInitializer {
                 return;
             }
 
-            // Таймаут ожидания /realname
             if (pendingRealnamePunish != null && now >= pendingRealnamePunish.deadlineMs) {
                 PendingRealnamePunish pr = pendingRealnamePunish;
                 pendingRealnamePunish = null;
                 info("§e[Realname] §7Не удалось определить настоящий ник для §f~" + pr.displayNickNoTilde + "§7.");
             }
 
-            // Таймаут ожидания 2-й строки причины в чате
             if (pendingChatPunish != null && (now - pendingChatPunish.createdMs) >= config.waitSeconds * 1000L) {
                 PendingChatPunishBuffer buf = pendingChatPunish;
                 pendingChatPunish = null;
@@ -805,30 +863,24 @@ public class AutoModerClient implements ClientModInitializer {
                 startDonatorHistVerification(buf.issuerNick, buf.victimNick, buf.actionType, null, "не указана причина", buf.port, now);
             }
 
-            // Таймаут спецпроверок (5.8 / 5.9 / 5.10)
             if (pendingSpecialCheck != null && now >= pendingSpecialCheck.deadlineMs) {
                 finalizeSpecialDonatorCheck(now);
             }
 
-            // Таймаут проверки /shist при 5.12-5.15
             if (pendingShistVerify != null && now >= pendingShistVerify.deadlineMs) {
                 finalizeShistVerify(now);
             }
 
-            // Таймаут проверки /hist донатера (анти-дубль)
             if (pendingDonatorHistVerify != null && now >= pendingDonatorHistVerify.deadlineMs) {
                 finalizeDonatorHistVerify();
             }
 
-            // Таймаут проверки /iphist по подсети (5.3)
             if (pending53SubnetCheck != null && now >= pending53SubnetCheck.deadlineMs) {
                 finalize53SubnetCheck();
             }
 
-            // Мониторинг буфера обмена
             checkClipboard(client, now);
 
-            // Тик чит-радара
             if (config.cheatRadarEnabled && client.world != null && client.player != null) {
                 tickCheatRadar(client, now);
             }
@@ -877,12 +929,19 @@ public class AutoModerClient implements ClientModInitializer {
                 return;
             }
 
-            // 2. Авто 5.3 по подсети (/iphist) при входе игрока
-            if (config.enabled && DatabaseManager.isAuthorized() && config.autoCheck53) {
-                if (raw.contains("зашел на сервер") || raw.contains("зашёл на сервер")) {
-                    Matcher nm = Pattern.compile("([" + NICK_CHARS + "]{2,24})(?:\\s*\\([^)]+\\))?\\s+заш[её]л\\s+на\\s+сервер", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(raw);
-                    if (nm.find()) {
-                        String joinedNick = nm.group(1);
+            // 2. Вход игрока на сервер: показ заметки из /note + Авто 5.3 по подсети (/iphist)
+            if (raw.contains("зашел на сервер") || raw.contains("зашёл на сервер")) {
+                Matcher nm = Pattern.compile("([" + NICK_CHARS + "]{2,24})(?:\\s*\\([^)]+\\))?\\s+заш[её]л\\s+на\\s+сервер", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(raw);
+                if (nm.find()) {
+                    String joinedNick = nm.group(1);
+
+                    // Если на игрока есть заметка (/note), показываем её сразу при входе
+                    DatabaseManager.PlayerNote note = DatabaseManager.getNote(joinedNick);
+                    if (note != null) {
+                        info("§d[Заметка] §e" + note.nick() + "§7: §f" + note.text() + " §8(от " + note.author() + ")");
+                    }
+
+                    if (config.enabled && DatabaseManager.isAuthorized() && config.autoCheck53) {
                         if (!isSystemOrStaffIssuer("", joinedNick) && !isIgnoredTestNick(joinedNick) && pending53SubnetCheck == null) {
                             pending53SubnetCheck = new Pending53SubnetCheck(joinedNick, now + 2400L);
                             enqueueCommand("iphist " + joinedNick);
@@ -1055,17 +1114,14 @@ public class AutoModerClient implements ClientModInitializer {
         String clean = stripFormatting(clip).trim();
         if (clean.isEmpty()) return;
 
-        // 1. Скопирована строка наказания от донатера
         if (tryHandleIncomingChatOrListDonatorPunish(clean, now)) {
             return;
         }
 
-        // 2. Скопирована строка "Сканируем игрока ..." -> бан по 5.3
         if (tryStart53FromScanText(clean)) {
             return;
         }
 
-        // 3. Скопировано сообщение из чата (поддержка многострочного копирования и ~ников через /realname)
         String[] lines = clean.split("\\R");
         for (String line : lines) {
             String trimmed = line.trim();
@@ -1153,7 +1209,6 @@ public class AutoModerClient implements ClientModInitializer {
 
         String port = extractServerPort(raw);
 
-        // 1. Шапка наказания в чате
         Matcher headerM = PUNISH_HEADER_PATTERN.matcher(raw);
         if (headerM.find()) {
             String victimNick = headerM.group(1);
@@ -1182,7 +1237,6 @@ public class AutoModerClient implements ClientModInitializer {
             return true;
         }
 
-        // 2. Строки из /banlist, /mutelist, /kicklist, /warnlist
         String lower = raw.toLowerCase(Locale.ROOT);
         if (!lower.contains("по причине:")) {
             return false;
@@ -1262,7 +1316,6 @@ public class AutoModerClient implements ClientModInitializer {
                 : LocalDateTime.now();
         boolean alreadyRevoked = lastListAlreadyRevoked;
 
-        // 1. Если донатер выдал 5.12–5.15 -> проверяем /shist пострадавшего
         Matcher rule512M = DONATOR_PUNISH_RULE_PATTERN.matcher(reason);
         if (rule512M.find()) {
             String issuedCode = rule512M.group();
@@ -1284,7 +1337,6 @@ public class AutoModerClient implements ClientModInitializer {
             return;
         }
 
-        // 2. Спецпроверка 5.8
         if (actionType == DonatorActionType.BAN && containsRuleNumber(reason, "5.8")) {
             if (pendingSpecialCheck != null) return;
             pendingSpecialCheck = new PendingSpecialDonatorCheck(
@@ -1295,7 +1347,6 @@ public class AutoModerClient implements ClientModInitializer {
             return;
         }
 
-        // 3. Спецпроверка 5.9 (запрещённые порты surv-1, surv-4, surv-5, surv-7)
         if (actionType == DonatorActionType.BAN && containsRuleNumber(reason, "5.9")) {
             if (targetPort != null && !targetPort.isEmpty()) {
                 if (FORBIDDEN_59_PORTS.contains(targetPort.toLowerCase(Locale.ROOT))) {
@@ -1312,7 +1363,6 @@ public class AutoModerClient implements ClientModInitializer {
             return;
         }
 
-        // 4. Спецпроверка 5.10 / трапер / трапки
         String lowerReason = reason.toLowerCase(Locale.ROOT);
         if (actionType == DonatorActionType.BAN && (containsRuleNumber(reason, "5.10") || lowerReason.contains("трапер") || lowerReason.contains("трапк"))) {
             if (pendingSpecialCheck != null) return;
@@ -1324,7 +1374,6 @@ public class AutoModerClient implements ClientModInitializer {
             return;
         }
 
-        // 5. Проверка обычной причины
         if (reason.isEmpty() || reason.equalsIgnoreCase("Причина не указана!")) {
             startDonatorHistVerification(donatorNick, victimNick, actionType, null, "причина не указана", targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now);
             return;
@@ -1351,7 +1400,6 @@ public class AutoModerClient implements ClientModInitializer {
         }
     }
 
-    // --- Обработка ответов /shist ---
     private boolean handleShistVerifyChatLine(String raw, long now) {
         PendingShistVerify s = pendingShistVerify;
         if (s == null) return false;
@@ -1484,7 +1532,6 @@ public class AutoModerClient implements ClientModInitializer {
         );
     }
 
-    // --- Обработка спецпроверок 5.8 / 5.9 / 5.10 ---
     private boolean handleSpecialCheckChatLine(String raw, long now) {
         PendingSpecialDonatorCheck c = pendingSpecialCheck;
         if (c == null) return false;
@@ -1564,7 +1611,6 @@ public class AutoModerClient implements ClientModInitializer {
         );
     }
 
-    // --- Проверка /hist донатера (с учётом server:surv-X и сверки времени в пределах 2–4 часов) ---
     private void startDonatorHistVerification(
             String donatorNick,
             String victimNick,
@@ -1658,7 +1704,6 @@ public class AutoModerClient implements ClientModInitializer {
                 LocalDateTime histEntryDt = extractPunishDateTime(raw);
 
                 if (histEntryDt != null && v.offenseDateTime != null) {
-                    // Сверка даты и времени: наказание донатеру должно быть выдано не раньше (-5 мин) и не позже +4 часов (240 мин)
                     long diffMinutes = Duration.between(v.offenseDateTime, histEntryDt).toMinutes();
                     if (isActive || (diffMinutes >= -5L && diffMinutes <= 240L)) {
                         v.alreadyPunished = true;
@@ -1749,7 +1794,6 @@ public class AutoModerClient implements ClientModInitializer {
 
             Matcher ipM = IP_OCTETS_PATTERN.matcher(raw);
             if (ipM.find()) {
-                // Берём основу IP из 3 октетов (например, 37.19.38), игнорируя последние 2-3 цифры
                 String subnet24 = ipM.group(1);
                 c.observedSubnets.add(subnet24);
 
@@ -1822,7 +1866,6 @@ public class AutoModerClient implements ClientModInitializer {
                 double dy = curPos.y - track.lastPos.y;
                 float yawDelta = Math.abs(MathHelper.wrapDegrees(curYaw - track.lastYaw));
 
-                // NoSlow
                 if (target.isUsingItem()) {
                     track.usingTicks++;
                     if (track.usingTicks > 4 && target.isOnGround() && horizMove > 0.235 && horizMove < 1.2) {
@@ -1832,7 +1875,6 @@ public class AutoModerClient implements ClientModInitializer {
                     track.usingTicks = 0;
                 }
 
-                // Criticals
                 if (target.isOnGround()) {
                     track.wasOnGround = true;
                     track.jumpPeakY = curPos.y;
@@ -1845,7 +1887,6 @@ public class AutoModerClient implements ClientModInitializer {
                     }
                 }
 
-                // AntiKnockback
                 if (target.hurtTime == 9) {
                     track.lastHurtMs = now;
                     track.hurtPos = curPos;
@@ -1859,7 +1900,6 @@ public class AutoModerClient implements ClientModInitializer {
                     track.lastHurtMs = 0L;
                 }
 
-                // AutoTotem
                 boolean hasTotemNow = target.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING);
                 if (track.hadTotem && !hasTotemNow) {
                     track.offhandEmptyMs = now;
@@ -1872,7 +1912,6 @@ public class AutoModerClient implements ClientModInitializer {
                 }
                 track.hadTotem = hasTotemNow;
 
-                // Взмах рукой (KA, Reach, Hitbox, Crit, Scaffold)
                 if (target.handSwinging && target.handSwingTicks == 1) {
                     if (target.getPitch() > 68.0f && horizMove > 0.21 && !target.isSneaking()) {
                         addRadarScore(track, "Scaffold", 14.0);
@@ -1943,12 +1982,10 @@ public class AutoModerClient implements ClientModInitializer {
             MinecraftClient client = MinecraftClient.getInstance();
             if (client.world == null || client.player == null || client.options.hudHidden) return;
 
-            // 1. Виджет таймера проверки 5.1 (/ww) на 5 минут в правом верхнем углу
             if (activeCheatCheck != null) {
                 renderCheatCheckTimerHud(ctx, client);
             }
 
-            // 2. Чит-радар (плашки строго над головой игрока)
             if (config.enabled && DatabaseManager.isAuthorized() && config.cheatRadarEnabled) {
                 renderCheatRadarPlates(ctx, client);
             }
@@ -1993,7 +2030,6 @@ public class AutoModerClient implements ClientModInitializer {
         float camYaw = camera.getYaw();
         float camPitch = camera.getPitch();
 
-        // Ортонормированный базис камеры Minecraft (вперёд, вправо, вверх)
         Vec3d forward = Vec3d.fromPolar(camPitch, camYaw).normalize();
         Vec3d right = Vec3d.fromPolar(0.0f, camYaw + 90.0f).normalize();
         Vec3d up = right.crossProduct(forward).normalize();
@@ -2039,7 +2075,6 @@ public class AutoModerClient implements ClientModInitializer {
             }
             String label = sb.toString();
 
-            // Точка строго над хитбоксом головы игрока
             Vec3d headWorld = new Vec3d(target.getX(), target.getY() + target.getHeight() + 0.55, target.getZ());
             Vec3d rel = headWorld.subtract(camPos);
 
@@ -2102,10 +2137,6 @@ public class AutoModerClient implements ClientModInitializer {
         int v = player.getUuid().version();
         return v == 3 || v == 4;
     }
-
-    // =========================================================================
-    // ВСПОМОГАТЕЛЬНЫЕ МЕТОДЫ И КОНФИГ
-    // =========================================================================
 
     private static boolean isIgnoredTestNick(String nick) {
         if (nick == null || nick.isBlank()) return false;
