@@ -1,5 +1,6 @@
 package com.automoder;
 
+import net.minecraft.util.Identifier;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
@@ -216,18 +217,22 @@ public class AutoModerClient implements ClientModInitializer {
         ensureStatsPeriodCurrent();
         DatabaseManager.verifySavedNickAsync();
 
+        KeyBinding.Category category = KeyBinding.Category.create(
+            Identifier.of("automoder", "general")
+        );
+
         toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.automoder.toggle",
-                InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_F8,
-                "category.automoder.general"
+            "key.automoder.toggle",
+            InputUtil.Type.KEYSYM,
+            GLFW.GLFW_KEY_F8,
+            category
         ));
 
         menuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
-                "key.automoder.menu",
-                InputUtil.Type.KEYSYM,
-                GLFW.GLFW_KEY_RIGHT_SHIFT,
-                "category.automoder.general"
+            "key.automoder.menu",
+            InputUtil.Type.KEYSYM,
+            GLFW.GLFW_KEY_RIGHT_SHIFT,
+            category
         ));
 
         registerCommands();
