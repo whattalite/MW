@@ -5,7 +5,6 @@ import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import net.fabricmc.loader.api.FabricLoader;
 
 import java.net.URI;
 import java.net.URLEncoder;
@@ -13,65 +12,56 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class DatabaseManager {
 
-    // ВСТАВЬ СЮДА СВОЙ URL FIREBASE REALTIME DATABASE (без слэша в конце)
-    // Если оставить пустым — мод будет работать в автономном (локальном) режиме
-    private static final String FIREBASE_DB_URL = "https://auto-punish-default-rtdb.europe-west1.firebasedatabase.app/";
-    private static final String ADMIN_SECRET_KEY = "fish_N_ships01";
+    public enum AuthState {
+        UNKNOWN,
+        CHECKING,
+        AUTHORIZED,
+        NOT_FOUND,
+        HWID_MISMATCH,
+        ERROR
+    }
 
-    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
-    private static final Path LOCAL_CACHE_PATH = FabricLoader.getInstance().getConfigDir().resolve("automoder_db_cache.json");
-    private static final DateTimeFormatter NOTE_TIME_FMT = DateTimeFormatter.ofPattern("dd.MM HH:mm");
+    public record PlayerNote(String nick, String text, String author, long updatedAt) {}
 
+    private static final String FIREBASE_URL = "https://auto-punish-default-rtdb.europe-west1.firebasedatabase.app";
+    private static final String ADMIN_KEY = "fish_N_ships01";
+    private static final Gson GSON = new GsonBuilder().create();
     private static final HttpClient HTTP = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(6))
+            .connectTimeout(Duration.ofSeconds(8))
             .build();
 
-    public enum AuthState {
-        CHECKING("Проверка доступа..."),
-        UNAUTHORIZED("Не привязан (/automoder reg <ник>)"),
-        NOT_A_HELPER("Ник не в списке хелперов"),
-        NICK_OCCUPIED("Ник занят другим ПК"),
-        AUTHORIZED("Авторизован");
+    private static volatile AuthState authState = AuthState.UNKNOWN;
+    private static volatile String detailedStatus = "Ожидание проверки";
 
-        final String description;
-
-        AuthState(String description) {
-            this.description = description;
-        }
-    }
-
-    public record PlayerNote(String nick, String text, String author, String updatedAt) {}
-
-    private static volatile AuthState authState = AuthState.CHECKING;
     private static final Set<String> helpersCache = ConcurrentHashMap.newKeySet();
     private static final Map<String, PlayerNote> notesCache = new ConcurrentHashMap<>();
-
-    static {
-        loadLocalCache();
-    }
-
-    private static boolean hasCloudDb() {
-        return FIREBASE_DB_URL != null && !FIREBASE_DB_URL.isBlank() && FIREBASE_DB_URL.startsWith("http");
-    }
 
     public static boolean isAuthorized() {
         return authState == AuthState.AUTHORIZED;
     }
 
+    public static AuthState getAuthState() {
+        return authState;
+    }
+
     public static String getDetailedStatus() {
-        return authState.description;
+        return detailedStatus;
+    }
+
+    public static boolean checkAdminKey(String key) {
+        return key != null && ADMIN_KEY.equals(key.trim());
+    }
+
+    public static Set<String> getHelpersSnapshot() {
+        return new LinkedHashSet<>(helpersCache);
     }
 
     public static boolean isHelper(String nick) {
@@ -79,8 +69,8 @@ public class DatabaseManager {
         return helpersCache.contains(nick.trim().toLowerCase(Locale.ROOT));
     }
 
-    public static Set<String> getHelpersSnapshot() {
-        return Set.copyOf(helpersCache);
+    public static Collection<PlayerNote> getAllNotesSnapshot() {
+        return new ArrayList<>(notesCache.values());
     }
 
     public static PlayerNote getNote(String nick) {
@@ -88,172 +78,267 @@ public class DatabaseManager {
         return notesCache.get(nick.trim().toLowerCase(Locale.ROOT));
     }
 
-    public static Collection<PlayerNote> getAllNotesSnapshot() {
-        return List.copyOf(notesCache.values());
-    }
-
-    public static boolean checkAdminKey(String key) {
-        return key != null && key.equals(ADMIN_SECRET_KEY);
-    }
-
     public static void verifySavedNickAsync() {
-        String savedNick = AutoModerClient.config.myNick;
-        if (savedNick == null || savedNick.isBlank()) {
-            authState = AuthState.UNAUTHORIZED;
+        String saved = AutoModerClient.config.myNick;
+        if (saved == null || saved.isBlank()) {
+            authState = AuthState.NOT_FOUND;
+            detailedStatus = "Ник не привязан";
             syncAllAsync();
             return;
         }
-
-        if (!hasCloudDb()) {
-            helpersCache.add(savedNick.trim().toLowerCase(Locale.ROOT));
-            authState = AuthState.AUTHORIZED;
-            return;
-        }
-
-        syncAllAsync().thenCompose(v -> verifyNickBinding(savedNick.trim()))
-                .thenAccept(state -> authState = state);
+        registerNickAsync(saved);
     }
 
     public static CompletableFuture<AuthState> registerNickAsync(String rawNick) {
-        String nick = rawNick.trim();
-        String lower = nick.toLowerCase(Locale.ROOT);
-        String hwid = getHardwareId();
-
-        // Если облачная БД не задана — привязываем локально без ошибки сети
-        if (!hasCloudDb()) {
-            AutoModerClient.config.myNick = nick;
-            AutoModerClient.saveConfig();
-            helpersCache.add(lower);
-            saveLocalCache();
-            authState = AuthState.AUTHORIZED;
+        if (rawNick == null || rawNick.isBlank()) {
+            authState = AuthState.NOT_FOUND;
+            detailedStatus = "Пустой ник";
             return CompletableFuture.completedFuture(authState);
         }
 
-        return syncAllAsync().thenCompose(v -> {
-            if (!helpersCache.isEmpty() && !helpersCache.contains(lower)) {
-                authState = AuthState.NOT_A_HELPER;
-                return CompletableFuture.completedFuture(authState);
-            }
+        String nick = rawNick.trim();
+        String keyLower = nick.toLowerCase(Locale.ROOT);
+        authState = AuthState.CHECKING;
+        detailedStatus = "Проверка " + nick + "...";
 
-            return httpGet("/bindings/" + encodeKey(lower) + ".json").thenCompose(body -> {
-                if (body != null && !body.equals("null") && !body.isBlank()) {
-                    try {
-                        JsonObject obj = JsonParser.parseString(body).getAsJsonObject();
-                        boolean occupied = obj.has("occupied") && obj.get("occupied").getAsBoolean();
-                        String boundHwid = obj.has("hwid") ? obj.get("hwid").getAsString() : "";
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                String localHwid = getMachineHwid();
 
-                        if (occupied && !boundHwid.isEmpty() && !boundHwid.equals(hwid)) {
-                            authState = AuthState.NICK_OCCUPIED;
-                            return CompletableFuture.completedFuture(authState);
+                JsonElement helperEl = fetchNodeIgnoreCase("/helpers", nick);
+                String sourceBranch = "/helpers/";
+                if (helperEl == null || helperEl.isJsonNull()) {
+                    helperEl = fetchNodeIgnoreCase("/users", nick);
+                    sourceBranch = "/users/";
+                }
+
+                if (helperEl == null || helperEl.isJsonNull()) {
+                    authState = AuthState.NOT_FOUND;
+                    detailedStatus = "Ник не найден в списке хелперов";
+                    return authState;
+                }
+
+                boolean allowed = true;
+                String legacyHwid = "";
+                if (helperEl.isJsonObject()) {
+                    JsonObject obj = helperEl.getAsJsonObject();
+                    allowed = !obj.has("allowed") || obj.get("allowed").getAsBoolean();
+                    if (obj.has("hwid") && !obj.get("hwid").isJsonNull()) {
+                        legacyHwid = obj.get("hwid").getAsString().trim();
+                    }
+                } else if (helperEl.isJsonPrimitive() && helperEl.getAsJsonPrimitive().isBoolean()) {
+                    allowed = helperEl.getAsBoolean();
+                }
+
+                if (!allowed) {
+                    authState = AuthState.NOT_FOUND;
+                    detailedStatus = "Доступ для ника отключён";
+                    return authState;
+                }
+
+                String bindingUrl = FIREBASE_URL + "/bindings/" + encodePath(keyLower) + ".json";
+                HttpRequest bindGet = HttpRequest.newBuilder(URI.create(bindingUrl))
+                        .timeout(Duration.ofSeconds(8))
+                        .GET()
+                        .build();
+                HttpResponse<String> bindResp = HTTP.send(bindGet, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                if (bindResp.statusCode() != 200) {
+                    authState = AuthState.ERROR;
+                    detailedStatus = "HTTP " + bindResp.statusCode() + " при проверке привязки";
+                    return authState;
+                }
+
+                boolean isOccupied = false;
+                String boundHwid = legacyHwid;
+
+                String bindBody = bindResp.body();
+                if (bindBody != null && !bindBody.equals("null") && !bindBody.isBlank()) {
+                    JsonElement bindEl = JsonParser.parseString(bindBody);
+                    if (bindEl.isJsonObject()) {
+                        JsonObject bObj = bindEl.getAsJsonObject();
+                        isOccupied = bObj.has("occupied") && bObj.get("occupied").getAsBoolean();
+                        if (bObj.has("hwid") && !bObj.get("hwid").isJsonNull()) {
+                            String h = bObj.get("hwid").getAsString().trim();
+                            if (!h.isEmpty()) {
+                                boundHwid = h;
+                            }
                         }
-                    } catch (Exception ignored) {
                     }
                 }
 
-                JsonObject payload = new JsonObject();
-                payload.addProperty("nick", nick);
-                payload.addProperty("hwid", hwid);
-                payload.addProperty("occupied", true);
-                payload.addProperty("updatedAt", LocalDateTime.now().format(NOTE_TIME_FMT));
-
-                return httpPut("/bindings/" + encodeKey(lower) + ".json", GSON.toJson(payload))
-                        .thenApply(ok -> {
-                            // Сохраняем локально в любом случае (если Firebase временно недоступен — сработает кэш)
-                            AutoModerClient.config.myNick = nick;
-                            AutoModerClient.saveConfig();
-                            helpersCache.add(lower);
-                            saveLocalCache();
-                            authState = AuthState.AUTHORIZED;
-                            return authState;
-                        });
-            });
-        });
-    }
-
-    private static CompletableFuture<AuthState> verifyNickBinding(String nick) {
-        String lower = nick.toLowerCase(Locale.ROOT);
-        String hwid = getHardwareId();
-
-        if (!helpersCache.isEmpty() && !helpersCache.contains(lower)) {
-            return CompletableFuture.completedFuture(AuthState.NOT_A_HELPER);
-        }
-
-        return httpGet("/bindings/" + encodeKey(lower) + ".json").thenApply(body -> {
-            if (body == null) {
-                return AuthState.AUTHORIZED;
-            }
-            if (body.equals("null") || body.isBlank()) {
-                return AuthState.UNAUTHORIZED;
-            }
-            try {
-                JsonObject obj = JsonParser.parseString(body).getAsJsonObject();
-                boolean occupied = obj.has("occupied") && obj.get("occupied").getAsBoolean();
-                String boundHwid = obj.has("hwid") ? obj.get("hwid").getAsString() : "";
-                if (!occupied) {
-                    return AuthState.UNAUTHORIZED;
+                if ((isOccupied || !boundHwid.isEmpty()) && !boundHwid.equals(localHwid)) {
+                    authState = AuthState.HWID_MISMATCH;
+                    detailedStatus = "Ник уже оккупирован другим ПК";
+                    return authState;
                 }
-                if (!boundHwid.equals(hwid)) {
-                    return AuthState.NICK_OCCUPIED;
+
+                if (!isOccupied || boundHwid.isEmpty()) {
+                    JsonObject bindPayload = new JsonObject();
+                    bindPayload.addProperty("nick", nick);
+                    bindPayload.addProperty("hwid", localHwid);
+                    bindPayload.addProperty("occupied", true);
+                    bindPayload.addProperty("claimedAt", System.currentTimeMillis());
+
+                    HttpRequest putReq = HttpRequest.newBuilder(URI.create(bindingUrl))
+                            .timeout(Duration.ofSeconds(8))
+                            .header("Content-Type", "application/json")
+                            .PUT(HttpRequest.BodyPublishers.ofString(GSON.toJson(bindPayload), StandardCharsets.UTF_8))
+                            .build();
+                    HttpResponse<String> putResp = HTTP.send(putReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    if (putResp.statusCode() < 200 || putResp.statusCode() >= 300) {
+                        authState = AuthState.ERROR;
+                        detailedStatus = "Не удалось закрепить ник (HTTP " + putResp.statusCode() + ")";
+                        return authState;
+                    }
+
+                    if (helperEl.isJsonObject()) {
+                        String exactKey = findExactKeyInBranch(sourceBranch.substring(0, sourceBranch.length() - 1), nick);
+                        if (exactKey != null) {
+                            JsonObject patch = new JsonObject();
+                            patch.addProperty("hwid", localHwid);
+                            patch.addProperty("occupied", true);
+                            HttpRequest patchReq = HttpRequest.newBuilder(URI.create(FIREBASE_URL + sourceBranch + encodePath(exactKey) + ".json"))
+                                    .timeout(Duration.ofSeconds(6))
+                                    .header("Content-Type", "application/json")
+                                    .method("PATCH", HttpRequest.BodyPublishers.ofString(GSON.toJson(patch), StandardCharsets.UTF_8))
+                                    .build();
+                            HTTP.send(patchReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                        }
+                    }
                 }
-                return AuthState.AUTHORIZED;
+
+                AutoModerClient.config.myNick = nick;
+                AutoModerClient.saveConfig();
+                helpersCache.add(keyLower);
+                authState = AuthState.AUTHORIZED;
+                detailedStatus = "Авторизован (ник закреплён)";
+
+                syncAllAsync();
+                return authState;
             } catch (Exception e) {
-                return AuthState.AUTHORIZED;
+                authState = AuthState.ERROR;
+                detailedStatus = e.getClass().getSimpleName() + (e.getMessage() != null ? ": " + e.getMessage() : "");
+                return authState;
             }
         });
     }
 
-    public static CompletableFuture<Void> syncAllAsync() {
-        if (!hasCloudDb()) {
-            return CompletableFuture.completedFuture(null);
-        }
-
-        CompletableFuture<Void> helpersFut = httpGet("/helpers.json").thenAccept(body -> {
-            if (body == null || body.equals("null") || body.isBlank()) return;
+    public static void adminUnlockNick(String nick) {
+        if (nick == null || nick.isBlank()) return;
+        String keyLower = nick.trim().toLowerCase(Locale.ROOT);
+        CompletableFuture.runAsync(() -> {
             try {
-                JsonElement el = JsonParser.parseString(body);
-                Set<String> fresh = new HashSet<>();
-                if (el.isJsonObject()) {
-                    for (Map.Entry<String, JsonElement> entry : el.getAsJsonObject().entrySet()) {
-                        JsonElement val = entry.getValue();
-                        boolean active = !val.isJsonPrimitive() || !val.getAsJsonPrimitive().isBoolean() || val.getAsBoolean();
-                        if (active) {
-                            fresh.add(entry.getKey().trim().toLowerCase(Locale.ROOT));
-                        }
+                HttpRequest delBind = HttpRequest.newBuilder(URI.create(FIREBASE_URL + "/bindings/" + encodePath(keyLower) + ".json"))
+                        .timeout(Duration.ofSeconds(6))
+                        .DELETE()
+                        .build();
+                HTTP.send(delBind, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+
+                JsonObject patch = new JsonObject();
+                patch.addProperty("hwid", "");
+                patch.addProperty("occupied", false);
+                for (String branch : List.of("/helpers", "/users")) {
+                    String exactKey = findExactKeyInBranch(branch, nick.trim());
+                    if (exactKey != null) {
+                        HttpRequest patchReq = HttpRequest.newBuilder(URI.create(FIREBASE_URL + branch + "/" + encodePath(exactKey) + ".json"))
+                                .timeout(Duration.ofSeconds(6))
+                                .header("Content-Type", "application/json")
+                                .method("PATCH", HttpRequest.BodyPublishers.ofString(GSON.toJson(patch), StandardCharsets.UTF_8))
+                                .build();
+                        HTTP.send(patchReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
                     }
-                } else if (el.isJsonArray()) {
-                    for (JsonElement item : el.getAsJsonArray()) {
-                        if (item != null && !item.isJsonNull()) {
-                            fresh.add(item.getAsString().trim().toLowerCase(Locale.ROOT));
-                        }
-                    }
-                }
-                if (!fresh.isEmpty()) {
-                    helpersCache.clear();
-                    helpersCache.addAll(fresh);
                 }
             } catch (Exception ignored) {
             }
         });
+    }
 
-        CompletableFuture<Void> notesFut = httpGet("/notes.json").thenAccept(body -> {
-            if (body == null) return;
-            if (body.equals("null") || body.isBlank()) {
-                notesCache.clear();
-                return;
+    private static JsonElement fetchNodeIgnoreCase(String branchPath, String nick) throws Exception {
+        HttpRequest req = HttpRequest.newBuilder(URI.create(FIREBASE_URL + branchPath + ".json"))
+                .timeout(Duration.ofSeconds(8))
+                .GET()
+                .build();
+        HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (resp.statusCode() != 200) {
+            throw new IllegalStateException("HTTP " + resp.statusCode() + " при чтении " + branchPath);
+        }
+        String body = resp.body();
+        if (body == null || body.equals("null") || body.isBlank()) {
+            return null;
+        }
+        JsonElement root = JsonParser.parseString(body);
+        if (root.isJsonObject()) {
+            for (Map.Entry<String, JsonElement> entry : root.getAsJsonObject().entrySet()) {
+                if (entry.getKey().trim().equalsIgnoreCase(nick)) {
+                    return entry.getValue();
+                }
             }
-            try {
-                JsonElement el = JsonParser.parseString(body);
+        } else if (root.isJsonArray()) {
+            for (JsonElement item : root.getAsJsonArray()) {
+                if (item != null && item.isJsonPrimitive() && item.getAsString().trim().equalsIgnoreCase(nick)) {
+                    JsonObject obj = new JsonObject();
+                    obj.addProperty("allowed", true);
+                    return obj;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String findExactKeyInBranch(String branchPath, String nick) {
+        try {
+            HttpRequest req = HttpRequest.newBuilder(URI.create(FIREBASE_URL + branchPath + ".json?shallow=true"))
+                    .timeout(Duration.ofSeconds(6))
+                    .GET()
+                    .build();
+            HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() == 200 && resp.body() != null && !resp.body().equals("null")) {
+                JsonElement el = JsonParser.parseString(resp.body());
                 if (el.isJsonObject()) {
+                    for (String k : el.getAsJsonObject().keySet()) {
+                        if (k.trim().equalsIgnoreCase(nick)) {
+                            return k;
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    public static CompletableFuture<Void> syncAllAsync() {
+        return CompletableFuture.runAsync(() -> {
+            Set<String> freshHelpers = new HashSet<>();
+            loadHelpersFromBranch("/helpers.json", freshHelpers);
+            loadHelpersFromBranch("/users.json", freshHelpers);
+            if (!freshHelpers.isEmpty()) {
+                helpersCache.clear();
+                helpersCache.addAll(freshHelpers);
+            }
+
+            try {
+                HttpRequest notesReq = HttpRequest.newBuilder(URI.create(FIREBASE_URL + "/notes.json"))
+                        .timeout(Duration.ofSeconds(6))
+                        .GET()
+                        .build();
+                HttpResponse<String> notesResp = HTTP.send(notesReq, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                if (notesResp.statusCode() == 200) {
                     Map<String, PlayerNote> freshNotes = new ConcurrentHashMap<>();
-                    for (Map.Entry<String, JsonElement> entry : el.getAsJsonObject().entrySet()) {
-                        if (!entry.getValue().isJsonObject()) continue;
-                        JsonObject obj = entry.getValue().getAsJsonObject();
-                        String nick = obj.has("nick") ? obj.get("nick").getAsString() : entry.getKey();
-                        String text = obj.has("text") ? obj.get("text").getAsString() : "";
-                        String author = obj.has("author") ? obj.get("author").getAsString() : "Staff";
-                        String updatedAt = obj.has("updatedAt") ? obj.get("updatedAt").getAsString() : "";
-                        if (!text.isBlank()) {
-                            freshNotes.put(nick.toLowerCase(Locale.ROOT), new PlayerNote(nick, text, author, updatedAt));
+                    String body = notesResp.body();
+                    if (body != null && !body.equals("null") && !body.isBlank()) {
+                        JsonObject notesObj = JsonParser.parseString(body).getAsJsonObject();
+                        for (Map.Entry<String, JsonElement> entry : notesObj.entrySet()) {
+                            if (entry.getValue().isJsonObject()) {
+                                JsonObject n = entry.getValue().getAsJsonObject();
+                                String nick = n.has("nick") ? n.get("nick").getAsString() : entry.getKey();
+                                String text = n.has("text") ? n.get("text").getAsString() : "";
+                                String author = n.has("author") ? n.get("author").getAsString() : "Staff";
+                                long updated = n.has("updatedAt") ? n.get("updatedAt").getAsLong() : 0L;
+                                if (!text.isBlank()) {
+                                    freshNotes.put(entry.getKey().toLowerCase(Locale.ROOT), new PlayerNote(nick, text, author, updated));
+                                }
+                            }
                         }
                     }
                     notesCache.clear();
@@ -262,182 +347,143 @@ public class DatabaseManager {
             } catch (Exception ignored) {
             }
         });
+    }
 
-        return CompletableFuture.allOf(helpersFut, notesFut).thenRun(DatabaseManager::saveLocalCache);
+    private static void loadHelpersFromBranch(String path, Set<String> target) {
+        try {
+            HttpRequest req = HttpRequest.newBuilder(URI.create(FIREBASE_URL + path))
+                    .timeout(Duration.ofSeconds(6))
+                    .GET()
+                    .build();
+            HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() == 200 && resp.body() != null && !resp.body().equals("null")) {
+                JsonElement root = JsonParser.parseString(resp.body());
+                if (root.isJsonObject()) {
+                    for (Map.Entry<String, JsonElement> entry : root.getAsJsonObject().entrySet()) {
+                        JsonElement val = entry.getValue();
+                        if (val.isJsonObject()) {
+                            JsonObject u = val.getAsJsonObject();
+                            boolean allowed = !u.has("allowed") || u.get("allowed").getAsBoolean();
+                            if (allowed) {
+                                target.add(entry.getKey().trim().toLowerCase(Locale.ROOT));
+                            }
+                        } else if (val.isJsonPrimitive()) {
+                            if (!val.getAsJsonPrimitive().isBoolean() || val.getAsBoolean()) {
+                                target.add(entry.getKey().trim().toLowerCase(Locale.ROOT));
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     public static CompletableFuture<Boolean> saveSharedNoteAsync(String nick, String text, String author) {
         String cleanNick = nick.trim();
-        String lower = cleanNick.toLowerCase(Locale.ROOT);
-        String timeStr = LocalDateTime.now().format(NOTE_TIME_FMT);
+        String key = cleanNick.toLowerCase(Locale.ROOT);
+        long now = System.currentTimeMillis();
+        PlayerNote note = new PlayerNote(cleanNick, text.trim(), author, now);
+        notesCache.put(key, note);
 
-        PlayerNote note = new PlayerNote(cleanNick, text.trim(), author, timeStr);
-        notesCache.put(lower, note);
-        saveLocalCache();
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                JsonObject obj = new JsonObject();
+                obj.addProperty("nick", note.nick());
+                obj.addProperty("text", note.text());
+                obj.addProperty("author", note.author());
+                obj.addProperty("updatedAt", note.updatedAt());
 
-        if (!hasCloudDb()) {
-            return CompletableFuture.completedFuture(true);
-        }
-
-        JsonObject payload = new JsonObject();
-        payload.addProperty("nick", note.nick());
-        payload.addProperty("text", note.text());
-        payload.addProperty("author", note.author());
-        payload.addProperty("updatedAt", note.updatedAt());
-
-        return httpPut("/notes/" + encodeKey(lower) + ".json", GSON.toJson(payload));
+                String url = FIREBASE_URL + "/notes/" + encodePath(key) + ".json";
+                HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                        .timeout(Duration.ofSeconds(6))
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(GSON.toJson(obj), StandardCharsets.UTF_8))
+                        .build();
+                HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                return resp.statusCode() >= 200 && resp.statusCode() < 300;
+            } catch (Exception e) {
+                return false;
+            }
+        });
     }
 
     public static CompletableFuture<Boolean> deleteSharedNoteAsync(String nick) {
-        String lower = nick.trim().toLowerCase(Locale.ROOT);
-        notesCache.remove(lower);
-        saveLocalCache();
-        if (!hasCloudDb()) {
-            return CompletableFuture.completedFuture(true);
-        }
-        return httpDelete("/notes/" + encodeKey(lower) + ".json");
+        String key = nick.trim().toLowerCase(Locale.ROOT);
+        notesCache.remove(key);
+
+        return CompletableFuture.supplyAsync(() -> {
+            try {
+                String url = FIREBASE_URL + "/notes/" + encodePath(key) + ".json";
+                HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                        .timeout(Duration.ofSeconds(6))
+                        .DELETE()
+                        .build();
+                HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                return resp.statusCode() >= 200 && resp.statusCode() < 300;
+            } catch (Exception e) {
+                return false;
+            }
+        });
     }
 
-    public static CompletableFuture<Boolean> adminSetHelper(String targetNick, boolean isHelper) {
-        String lower = targetNick.trim().toLowerCase(Locale.ROOT);
-        if (isHelper) {
-            helpersCache.add(lower);
-            saveLocalCache();
-            if (!hasCloudDb()) return CompletableFuture.completedFuture(true);
-            return httpPut("/helpers/" + encodeKey(lower) + ".json", "true");
+    public static void adminSetHelper(String nick, boolean add) {
+        if (nick == null || nick.isBlank()) return;
+        String cleanNick = nick.trim();
+        String key = cleanNick.toLowerCase(Locale.ROOT);
+
+        if (add) {
+            helpersCache.add(key);
         } else {
-            helpersCache.remove(lower);
-            saveLocalCache();
-            if (!hasCloudDb()) return CompletableFuture.completedFuture(true);
-            return httpDelete("/helpers/" + encodeKey(lower) + ".json")
-                    .thenCompose(ok -> httpDelete("/bindings/" + encodeKey(lower) + ".json"));
+            helpersCache.remove(key);
         }
+
+        CompletableFuture.runAsync(() -> {
+            try {
+                String helperUrl = FIREBASE_URL + "/helpers/" + encodePath(key) + ".json";
+                String userUrl = FIREBASE_URL + "/users/" + encodePath(key) + ".json";
+                String bindUrl = FIREBASE_URL + "/bindings/" + encodePath(key) + ".json";
+                if (add) {
+                    HttpRequest req = HttpRequest.newBuilder(URI.create(helperUrl))
+                            .timeout(Duration.ofSeconds(6))
+                            .header("Content-Type", "application/json")
+                            .PUT(HttpRequest.BodyPublishers.ofString("true", StandardCharsets.UTF_8))
+                            .build();
+                    HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                } else {
+                    for (String u : List.of(helperUrl, userUrl, bindUrl)) {
+                        HttpRequest req = HttpRequest.newBuilder(URI.create(u))
+                                .timeout(Duration.ofSeconds(6))
+                                .DELETE()
+                                .build();
+                        HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        });
     }
 
-    public static CompletableFuture<Boolean> adminSetOccupied(String targetNick, boolean occupied) {
-        if (!hasCloudDb()) return CompletableFuture.completedFuture(true);
-        String lower = targetNick.trim().toLowerCase(Locale.ROOT);
-        if (!occupied) {
-            return httpDelete("/bindings/" + encodeKey(lower) + ".json");
-        }
-        JsonObject payload = new JsonObject();
-        payload.addProperty("nick", targetNick.trim());
-        payload.addProperty("hwid", "MANUAL_LOCK");
-        payload.addProperty("occupied", true);
-        payload.addProperty("updatedAt", LocalDateTime.now().format(NOTE_TIME_FMT));
-        return httpPut("/bindings/" + encodeKey(lower) + ".json", GSON.toJson(payload));
+    private static String encodePath(String segment) {
+        return URLEncoder.encode(segment, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
-    private static CompletableFuture<String> httpGet(String path) {
-        if (!hasCloudDb()) return CompletableFuture.completedFuture(null);
+    private static String getMachineHwid() {
         try {
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(FIREBASE_DB_URL + path))
-                    .timeout(Duration.ofSeconds(6))
-                    .GET()
-                    .build();
-            return HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-                    .thenApply(res -> res.statusCode() >= 200 && res.statusCode() < 300 ? res.body() : null)
-                    .exceptionally(ex -> null);
-        } catch (Exception e) {
-            return CompletableFuture.completedFuture(null);
-        }
-    }
-
-    private static CompletableFuture<Boolean> httpPut(String path, String jsonBody) {
-        if (!hasCloudDb()) return CompletableFuture.completedFuture(true);
-        try {
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(FIREBASE_DB_URL + path))
-                    .timeout(Duration.ofSeconds(6))
-                    .header("Content-Type", "application/json; charset=UTF-8")
-                    .PUT(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8))
-                    .build();
-            return HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-                    .thenApply(res -> res.statusCode() >= 200 && res.statusCode() < 300)
-                    .exceptionally(ex -> false);
-        } catch (Exception e) {
-            return CompletableFuture.completedFuture(false);
-        }
-    }
-
-    private static CompletableFuture<Boolean> httpDelete(String path) {
-        if (!hasCloudDb()) return CompletableFuture.completedFuture(true);
-        try {
-            HttpRequest req = HttpRequest.newBuilder()
-                    .uri(URI.create(FIREBASE_DB_URL + path))
-                    .timeout(Duration.ofSeconds(6))
-                    .DELETE()
-                    .build();
-            return HTTP.sendAsync(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8))
-                    .thenApply(res -> res.statusCode() >= 200 && res.statusCode() < 300)
-                    .exceptionally(ex -> false);
-        } catch (Exception e) {
-            return CompletableFuture.completedFuture(false);
-        }
-    }
-
-    private static String encodeKey(String key) {
-        return URLEncoder.encode(key, StandardCharsets.UTF_8);
-    }
-
-    private static String getHardwareId() {
-        try {
-            String raw = System.getProperty("os.name", "") + "|"
-                    + System.getProperty("os.arch", "") + "|"
-                    + System.getProperty("user.name", "") + "|"
-                    + System.getenv("COMPUTERNAME") + "|"
-                    + System.getenv("PROCESSOR_IDENTIFIER");
+            String raw = System.getProperty("os.name", "")
+                    + "|" + System.getProperty("os.arch", "")
+                    + "|" + System.getProperty("user.name", "")
+                    + "|" + System.getenv("COMPUTERNAME")
+                    + "|" + System.getenv("PROCESSOR_IDENTIFIER");
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] hash = md.digest(raw.getBytes(StandardCharsets.UTF_8));
+            byte[] digest = md.digest(raw.getBytes(StandardCharsets.UTF_8));
             StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < 12; i++) {
-                sb.append(String.format("%02x", hash[i]));
+            for (byte b : digest) {
+                sb.append(String.format("%02x", b));
             }
-            return sb.toString();
+            return sb.toString().substring(0, 24);
         } catch (Exception e) {
-            return "FALLBACK_HWID";
+            return "unknown_hwid";
         }
-    }
-
-    private static void saveLocalCache() {
-        try {
-            LocalCacheData data = new LocalCacheData();
-            data.helpers = new ArrayList<>(helpersCache);
-            data.notes = new ArrayList<>(notesCache.values());
-            Files.createDirectories(LOCAL_CACHE_PATH.getParent());
-            Files.writeString(LOCAL_CACHE_PATH, GSON.toJson(data), StandardCharsets.UTF_8);
-        } catch (Exception ignored) {
-        }
-    }
-
-    private static void loadLocalCache() {
-        try {
-            if (!Files.exists(LOCAL_CACHE_PATH)) return;
-            LocalCacheData data = GSON.fromJson(Files.readString(LOCAL_CACHE_PATH, StandardCharsets.UTF_8), LocalCacheData.class);
-            if (data == null) return;
-            if (data.helpers != null) {
-                helpersCache.clear();
-                for (String h : data.helpers) {
-                    if (h != null && !h.isBlank()) {
-                        helpersCache.add(h.trim().toLowerCase(Locale.ROOT));
-                    }
-                }
-            }
-            if (data.notes != null) {
-                notesCache.clear();
-                for (PlayerNote n : data.notes) {
-                    if (n != null && n.nick() != null && !n.nick().isBlank()) {
-                        notesCache.put(n.nick().toLowerCase(Locale.ROOT), n);
-                    }
-                }
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
-    private static class LocalCacheData {
-        List<String> helpers = new ArrayList<>();
-        List<PlayerNote> notes = new ArrayList<>();
     }
 }
