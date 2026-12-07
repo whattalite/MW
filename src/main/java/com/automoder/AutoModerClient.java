@@ -118,11 +118,16 @@ public class AutoModerClient implements ClientModInitializer {
         final String targetNick;
         int currentPage = 1;
         int totalPages = 1;
-        final int maxPagesToScan = 12;
+        final int maxPagesToScan = 50;
         final Map<String, Integer> ipCounts = new LinkedHashMap<>();
         final List<String> ipOrder = new ArrayList<>();
+        final Set<String> checkedIps = new HashSet<>();
         final List<String> foundAlts = new ArrayList<>();
+        IpGeoInfo mainGeo = null;
+        int mainIpCount = 0;
         boolean headerSeenOnCurrentPage = false;
+        boolean entriesSeenOnCurrentPage = false;
+        boolean checkingGeoInProgress = false;
         long pageDeadlineMs;
 
         PendingAccountIpCheck(String targetNick, long deadlineMs) {
@@ -781,7 +786,7 @@ public class AutoModerClient implements ClientModInitializer {
         pendingAccountIpCheck = new PendingAccountIpCheck(nick, System.currentTimeMillis() + 3200L);
         ignoreListParsingUntilMs = System.currentTimeMillis() + 3500L;
 
-        info("§b[IP-Check] §7Запускаю проверку аккаунта §e" + nick + " §7(/alts + /iphist)...");
+        info("§b[IP-Check] §7Запускаю проверку аккаунта §e" + nick + " §7(поиск подозрительного входа ≥ 400 км)...");
         enqueueCommand("alts " + nick);
         enqueueCommand("iphist " + nick);
     }
@@ -790,39 +795,48 @@ public class AutoModerClient implements ClientModInitializer {
         PendingAccountIpCheck chk = pendingAccountIpCheck;
         if (chk == null) return false;
 
-        String lower = raw.toLowerCase(Locale.ROOT);
+        String cleanLine = raw.replaceFirst("^\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*", "").trim();
+        String lower = cleanLine.toLowerCase(Locale.ROOT);
         String targetLower = chk.targetNick.toLowerCase(Locale.ROOT);
 
-        Matcher hM = IPHIST_HEADER_PATTERN.matcher(raw);
+        Matcher hM = IPHIST_HEADER_PATTERN.matcher(cleanLine);
         if (hM.find() && hM.group(1).equalsIgnoreCase(chk.targetNick)) {
-            ignoreListParsingUntilMs = now + 2000L;
+            ignoreListParsingUntilMs = now + 2200L;
             chk.headerSeenOnCurrentPage = true;
-            chk.pageDeadlineMs = now + 1100L;
+            chk.pageDeadlineMs = now + 900L;
 
-            Matcher pM = IPHIST_PAGE_PATTERN.matcher(raw);
+            Matcher pM = IPHIST_PAGE_PATTERN.matcher(cleanLine);
             if (pM.find()) {
                 try {
-                    chk.currentPage = Integer.parseInt(pM.group(1));
-                    chk.totalPages = Integer.parseInt(pM.group(2));
+                    int parsedCur = Integer.parseInt(pM.group(1));
+                    int parsedTotal = Integer.parseInt(pM.group(2));
+                    if (parsedCur > 0) chk.currentPage = parsedCur;
+                    if (parsedTotal > 0) {
+                        chk.totalPages = parsedTotal;
+                    }
                 } catch (NumberFormatException ignored) {
                 }
             }
             return true;
         }
 
-        Matcher pM = IPHIST_PAGE_PATTERN.matcher(raw);
+        Matcher pM = IPHIST_PAGE_PATTERN.matcher(cleanLine);
         if (pM.find() && chk.headerSeenOnCurrentPage) {
-            ignoreListParsingUntilMs = now + 1800L;
-            chk.pageDeadlineMs = now + 1000L;
+            ignoreListParsingUntilMs = now + 2000L;
+            chk.pageDeadlineMs = now + 850L;
             try {
-                chk.currentPage = Integer.parseInt(pM.group(1));
-                chk.totalPages = Integer.parseInt(pM.group(2));
+                int parsedCur = Integer.parseInt(pM.group(1));
+                int parsedTotal = Integer.parseInt(pM.group(2));
+                if (parsedCur > 0) chk.currentPage = parsedCur;
+                if (parsedTotal > 0) {
+                    chk.totalPages = parsedTotal;
+                }
             } catch (NumberFormatException ignored) {
             }
             return true;
         }
 
-        Matcher entryM = IPHIST_ENTRY_PATTERN.matcher(raw);
+        Matcher entryM = IPHIST_ENTRY_PATTERN.matcher(cleanLine);
         if (entryM.find()) {
             String rowNick = entryM.group(1);
             String ip = entryM.group(2);
@@ -835,8 +849,9 @@ public class AutoModerClient implements ClientModInitializer {
             }
 
             if (rowNick.equalsIgnoreCase(chk.targetNick) || chk.headerSeenOnCurrentPage) {
-                ignoreListParsingUntilMs = now + 1800L;
-                chk.pageDeadlineMs = now + 900L;
+                ignoreListParsingUntilMs = now + 2000L;
+                chk.entriesSeenOnCurrentPage = true;
+                chk.pageDeadlineMs = now + 750L;
 
                 if (!chk.ipCounts.containsKey(ip)) {
                     chk.ipOrder.add(ip);
@@ -850,8 +865,8 @@ public class AutoModerClient implements ClientModInitializer {
 
         if ((lower.contains("твинк") || lower.contains("аккаунт") || lower.contains("alts")) && lower.contains(targetLower)) {
             ignoreListParsingUntilMs = now + 1500L;
-            chk.pageDeadlineMs = now + 1200L;
-            Matcher nickM = Pattern.compile("\\b([" + NICK_CHARS + "]{3,24})\\b").matcher(raw);
+            chk.pageDeadlineMs = now + 1000L;
+            Matcher nickM = Pattern.compile("\\b([" + NICK_CHARS + "]{3,24})\\b").matcher(cleanLine);
             while (nickM.find()) {
                 String n = nickM.group(1);
                 String nl = n.toLowerCase(Locale.ROOT);
@@ -869,14 +884,92 @@ public class AutoModerClient implements ClientModInitializer {
 
     private void onAccountIpCheckPageTimeout(long now) {
         PendingAccountIpCheck chk = pendingAccountIpCheck;
-        if (chk == null) return;
+        if (chk == null || chk.checkingGeoInProgress) return;
 
+        List<String> newIps = new ArrayList<>();
+        for (String ip : chk.ipOrder) {
+            if (!chk.checkedIps.contains(ip)) {
+                newIps.add(ip);
+            }
+        }
+
+        if (!newIps.isEmpty()) {
+            chk.checkingGeoInProgress = true;
+            chk.pageDeadlineMs = now + 6000L;
+
+            List<CompletableFuture<IpGeoInfo>> futures = new ArrayList<>();
+            for (String ip : newIps) {
+                chk.checkedIps.add(ip);
+                futures.add(lookupIpGeoAsync(ip));
+            }
+
+            CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).thenRun(() -> {
+                List<IpGeoInfo> batch = new ArrayList<>();
+                for (CompletableFuture<IpGeoInfo> f : futures) {
+                    IpGeoInfo g = f.join();
+                    if (g != null && g.valid()) {
+                        batch.add(g);
+                    }
+                }
+
+                MinecraftClient.getInstance().execute(() -> {
+                    PendingAccountIpCheck active = pendingAccountIpCheck;
+                    if (active == null || active != chk) return;
+                    active.checkingGeoInProgress = false;
+
+                    for (IpGeoInfo g : batch) {
+                        if (g.vpnOrHosting()) continue;
+                        int cnt = active.ipCounts.getOrDefault(g.ip(), 1);
+                        if (active.mainGeo == null) {
+                            active.mainGeo = g;
+                            active.mainIpCount = cnt;
+                        } else if (cnt > 1 && cnt > active.mainIpCount) {
+                            active.mainGeo = g;
+                            active.mainIpCount = cnt;
+                        }
+                    }
+
+                    if (active.mainGeo != null) {
+                        for (IpGeoInfo other : batch) {
+                            if (other.ip().equals(active.mainGeo.ip()) || other.vpnOrHosting()) continue;
+
+                            double distKm = haversineKm(active.mainGeo.lat(), active.mainGeo.lon(), other.lat(), other.lon());
+                            if (distKm >= 400.0) {
+                                pendingAccountIpCheck = null;
+                                int mainCnt = active.ipCounts.getOrDefault(active.mainGeo.ip(), 1);
+                                int otherCnt = active.ipCounts.getOrDefault(other.ip(), 1);
+
+                                info("§c§l[ПЕРЕДАЧА АККАУНТА] §e" + active.targetNick
+                                        + " §7(найдено на стр. " + active.currentPage + ", расстояние: §c" + Math.round(distKm) + " км§7)");
+                                info("§7  • Основной IP: §f" + active.mainGeo.ip() + " §8(x" + mainCnt + ") §7— §a"
+                                        + active.mainGeo.city() + ", " + active.mainGeo.country() + " §8(" + active.mainGeo.isp() + ")");
+                                info("§7  • Подозрит. IP: §f" + other.ip() + " §8(x" + otherCnt + ") §7— §c"
+                                        + other.city() + ", " + other.country() + " §8(" + other.isp() + ")");
+                                recordActionLog(active.targetNick, "IP-Check (" + Math.round(distKm) + " км)", active.mainGeo.ip() + " ↔ " + other.ip());
+                                return;
+                            }
+                        }
+                    }
+
+                    advanceToNextIpHistPage(active, System.currentTimeMillis());
+                });
+            });
+            return;
+        }
+
+        advanceToNextIpHistPage(chk, now);
+    }
+
+    private void advanceToNextIpHistPage(PendingAccountIpCheck chk, long now) {
         int nextPage = chk.currentPage + 1;
-        int limit = Math.min(chk.totalPages, chk.maxPagesToScan);
+        int limit = (chk.totalPages > 1)
+                ? Math.min(chk.totalPages, chk.maxPagesToScan)
+                : chk.maxPagesToScan;
 
-        if (chk.headerSeenOnCurrentPage && nextPage <= limit) {
+        if (chk.headerSeenOnCurrentPage && chk.entriesSeenOnCurrentPage && nextPage <= limit) {
             chk.currentPage = nextPage;
             chk.headerSeenOnCurrentPage = false;
+            chk.entriesSeenOnCurrentPage = false;
             chk.pageDeadlineMs = now + 2200L;
             ignoreListParsingUntilMs = now + 2500L;
             enqueueCommand("iphist " + chk.targetNick + " " + nextPage);
@@ -884,95 +977,16 @@ public class AutoModerClient implements ClientModInitializer {
         }
 
         pendingAccountIpCheck = null;
-        analyzeCollectedIpsForTransfer(chk);
-    }
-
-    private static void analyzeCollectedIpsForTransfer(PendingAccountIpCheck chk) {
         if (chk.ipOrder.isEmpty()) {
             info("§e[IP-Check] §7Не удалось получить список IP для §e" + chk.targetNick + "§7.");
-            return;
+        } else if (chk.mainGeo == null) {
+            info("§e[IP-Check] §7Проверено стр.: §e" + chk.currentPage + "§7. Все найденные IP у §e" + chk.targetNick + " §7определились как VPN/хостинг.");
+        } else {
+            int mainCnt = chk.ipCounts.getOrDefault(chk.mainGeo.ip(), 1);
+            info("§a[IP-Check] §7Проверено стр.: §e" + chk.currentPage + " §7(уникальных IP: §e" + chk.ipOrder.size() + "§7). Подозрительных входов (≥ 400 км) не найдено.");
+            info("§7  • Основной IP: §f" + chk.mainGeo.ip() + " §8(x" + mainCnt + ") §7— §b"
+                    + chk.mainGeo.city() + ", " + chk.mainGeo.country() + " §8[" + chk.mainGeo.isp() + "]");
         }
-
-        info("§b[IP-Check] §7Собрано уникальных IP: §e" + chk.ipOrder.size()
-                + " §7(проверено стр. " + chk.currentPage + " из " + chk.totalPages + "). Запрашиваю геолокацию...");
-
-        List<CompletableFuture<IpGeoInfo>> futures = new ArrayList<>();
-        for (String ip : chk.ipOrder) {
-            futures.add(lookupIpGeoAsync(ip));
-        }
-
-        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).thenRun(() -> {
-            List<IpGeoInfo> resolved = new ArrayList<>();
-            for (CompletableFuture<IpGeoInfo> f : futures) {
-                IpGeoInfo g = f.join();
-                if (g != null && g.valid()) {
-                    resolved.add(g);
-                }
-            }
-
-            MinecraftClient.getInstance().execute(() -> {
-                if (resolved.isEmpty()) {
-                    info("§c[IP-Check] §7Не удалось определить геолокацию IP-адресов.");
-                    return;
-                }
-
-                IpGeoInfo mainGeo = null;
-                int bestCount = 0;
-
-                for (IpGeoInfo g : resolved) {
-                    if (g.vpnOrHosting()) continue;
-                    int cnt = chk.ipCounts.getOrDefault(g.ip(), 1);
-                    if (cnt > 1 && cnt > bestCount) {
-                        bestCount = cnt;
-                        mainGeo = g;
-                    }
-                }
-
-                if (mainGeo == null) {
-                    for (IpGeoInfo g : resolved) {
-                        if (!g.vpnOrHosting()) {
-                            mainGeo = g;
-                            bestCount = chk.ipCounts.getOrDefault(g.ip(), 1);
-                            break;
-                        }
-                    }
-                }
-
-                if (mainGeo == null) {
-                    info("§e[IP-Check] §7Все найденные IP у §e" + chk.targetNick + " §7определились как VPN/хостинг.");
-                    return;
-                }
-
-                info("§a[IP-Check] §7Основной IP §e" + chk.targetNick + "§7: §f" + mainGeo.ip()
-                        + " §8(x" + bestCount + ") §7— §b" + mainGeo.city() + ", " + mainGeo.country()
-                        + " §8[" + mainGeo.isp() + "]");
-
-                boolean foundSuspicious = false;
-                for (IpGeoInfo other : resolved) {
-                    if (other.ip().equals(mainGeo.ip())) continue;
-                    if (other.vpnOrHosting()) {
-                        continue;
-                    }
-
-                    double distKm = haversineKm(mainGeo.lat(), mainGeo.lon(), other.lat(), other.lon());
-                    if (distKm >= 400.0) {
-                        foundSuspicious = true;
-                        int otherCnt = chk.ipCounts.getOrDefault(other.ip(), 1);
-                        info("§c§l[ПЕРЕДАЧА АККАУНТА?] §e" + chk.targetNick
-                                + " §7| Расстояние: §c" + Math.round(distKm) + " км");
-                        info("§7  • Основной IP: §f" + mainGeo.ip() + " §8(x" + bestCount + ") §7— §a"
-                                + mainGeo.city() + ", " + mainGeo.country() + " §8(" + mainGeo.isp() + ")");
-                        info("§7  • Другой IP:   §f" + other.ip() + " §8(x" + otherCnt + ") §7— §c"
-                                + other.city() + ", " + other.country() + " §8(" + other.isp() + ")");
-                        recordActionLog(chk.targetNick, "IP-Check (" + Math.round(distKm) + " км)", mainGeo.ip() + " ↔ " + other.ip());
-                    }
-                }
-
-                if (!foundSuspicious) {
-                    info("§a[IP-Check] §7Подозрительных не-VPN входов (≥ 400 км) у §e" + chk.targetNick + " §7не обнаружено.");
-                }
-            });
-        });
     }
 
     private static CompletableFuture<IpGeoInfo> lookupIpGeoAsync(String ip) {
@@ -1484,7 +1498,7 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     // =========================================================================
-    // ПРОВЕРКА БУФЕРА ОБМЕНА (КОПИРОВАНИЕ НАКАЗАНИЙ И СООБЩЕНИЙ ИЗ ЧАТА)
+    // ПРОВЕРКА БУФЕРА ОБМЕНА (КОПИРОВАНИЕ ИЗ ЧАТА И ЛИСТОВ НАКАЗАНИЙ)
     // =========================================================================
 
     private void checkClipboard(MinecraftClient client, long now) {
@@ -1501,7 +1515,7 @@ public class AutoModerClient implements ClientModInitializer {
         String clean = stripFormatting(clip).trim();
         if (clean.isEmpty()) return;
 
-        // 1. Сначала пробуем распознать скопированное наказание (как 1 строку, так и 2-строчное сообщение из чата / логов)
+        // 1. Скопированное наказание (из чата — мгновенная выдача + снятие; из листов — с проверкой причины и /hist)
         if (tryHandleCopiedPunishmentFromClipboard(clean, now)) {
             return;
         }
@@ -1557,15 +1571,16 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     /**
-     * Специальный разбор скопированного наказания из чата (включая многострочные блоки,
-     * где "Игрок X забанен донатером Y" на 1-й строке, а "Причина: ..." на 2-й строке).
+     * Разбор скопированного наказания:
+     * - Если скопировано из ЧАТА (нет маркеров листа #1, [активен], [истек], [отменено], Список наказаний) —
+     *   МГНОВЕННО выдает бан донатеру (5.12/5.13/5.14/5.15) и снимает наказание жертве БЕЗ проверки /hist и БЕЗ проверки причины.
+     * - Если скопировано из ЛИСТА (/hist, /banlist, /mutelist) —
+     *   проверяет причину на нарушения и сверяет /hist донатера, как и при авто-перехвате.
      */
     private boolean tryHandleCopiedPunishmentFromClipboard(String cleanClip, long now) {
-        // Объединяем переносы строк в пробелы, чтобы 2-строчное сообщение из чата парсилось как единое целое
         String singleLine = cleanClip.replaceAll("\\R+", " ").replaceAll("\\s{2,}", " ").trim();
         String lower = singleLine.toLowerCase(Locale.ROOT);
 
-        // Проверяем, похоже ли скопированное сообщение на наказание
         boolean looksLikePunishment = lower.contains("забанен") || lower.contains("замучен")
                 || lower.contains("кикнут") || lower.contains("предупрежд")
                 || lower.contains("забанил") || lower.contains("замутил")
@@ -1573,6 +1588,14 @@ public class AutoModerClient implements ClientModInitializer {
         if (!looksLikePunishment) {
             return false;
         }
+
+        // Определяем, откуда скопировано: из листа (/hist, /banlist, /mutelist) или прямо из чата
+        boolean isFromPunishmentList = lower.contains("[активен]")
+                || lower.contains("[истек]")
+                || lower.contains("[отменено]")
+                || lower.contains("список наказаний")
+                || Pattern.compile("(?:^|\\s)#\\d+\\s+").matcher(singleLine).find()
+                || Pattern.compile("(?:^|\\s)-\\s+[" + NICK_CHARS + "]{2,24}\\s+(?:забанен|замучен|кикнут|предупрежд)").matcher(lower).find();
 
         String victimNick = null;
         String issuerNick = null;
@@ -1615,7 +1638,23 @@ public class AutoModerClient implements ClientModInitializer {
             return true;
         }
 
-        // Извлекаем причину (поддерживает и 'текст', и без кавычек до конца строки / порта)
+        String port = extractServerPort(singleLine);
+        String portSuffix = (port != null && !port.isEmpty()) ? " server:" + port : "";
+
+        // ВЕТКА 1: Скопировано прямо из ЧАТА -> сразу баним донатера и снимаем наказание с жертвы (без /hist и без проверки причины)
+        if (!isFromPunishmentList) {
+            markAutoDonatorHandled(issuerNick, victimNick, now);
+            String banCmd = "ban " + issuerNick + " " + actionType.duration + " " + actionType.ruleCode + portSuffix;
+
+            info("§c[Чат-Буфер] §e" + issuerNick + " §7(" + actionType.name() + " → §e" + victimNick + "§7) → §c/" + banCmd);
+            incrementBanStat();
+            recordActionLog(issuerNick, actionType.ruleCode, "/" + banCmd);
+            enqueueCommand(banCmd);
+            enqueueRevokePunishment(victimNick, actionType, port);
+            return true;
+        }
+
+        // ВЕТКА 2: Скопировано из ЛИСТА наказаний -> проверяем причину и сверяем /hist
         String reason = "";
         Matcher quotedReasonM = Pattern.compile("(?:Причина|по\\s+причине)\\s*:?\\s*'([^']*)'", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(singleLine);
         if (quotedReasonM.find()) {
@@ -1627,14 +1666,12 @@ public class AutoModerClient implements ClientModInitializer {
             }
         }
 
-        String port = extractServerPort(singleLine);
         String offenseDate = extractPunishDate(singleLine);
         LocalDateTime offenseDateTime = extractPunishDateTime(singleLine);
         boolean alreadyRevoked = lower.contains("[отменено]") || lower.contains("[истек]");
 
-        info("§b[Буфер-Дон] §7Проверяю наказание от §e" + issuerNick + " §7(" + actionType.name() + " → §e" + victimNick + "§7, причина: «§f" + (reason.isEmpty() ? "не указана" : reason) + "§7»)...");
+        info("§b[Лист-Буфер] §7Проверяю запись из листа от §e" + issuerNick + " §7(" + actionType.name() + " → §e" + victimNick + "§7, причина: «§f" + (reason.isEmpty() ? "не указана" : reason) + "§7»)...");
 
-        // При ручном копировании из чата проверяем сразу, даже если недавно видели в чате
         markAutoDonatorHandled(issuerNick, victimNick, now);
         lastListOffenseDate = offenseDate;
         lastListOffenseDateTime = offenseDateTime;
@@ -1649,7 +1686,7 @@ public class AutoModerClient implements ClientModInitializer {
         lastListAlreadyRevoked = false;
 
         if (!violationDetected) {
-            info("§a[Буфер-Дон] §7Нарушений в причине наказания от §e" + issuerNick + " §7не обнаружено.");
+            info("§a[Лист-Буфер] §7Нарушений в записи от §e" + issuerNick + " §7не обнаружено.");
         }
         return true;
     }
@@ -1683,7 +1720,7 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     // =========================================================================
-    // ПЕРЕХВАТ И ПРОВЕРКА НАКАЗАНИЙ ОТ ДОНАТЕРОВ (АВТО-ДОН + БУФЕР)
+    // ПЕРЕХВАТ И ПРОВЕРКА НАКАЗАНИЙ ОТ ДОНАТЕРОВ (АВТО-ДОН + ЛИСТЫ)
     // =========================================================================
 
     private boolean tryHandleIncomingChatOrListDonatorPunish(String raw, long now) {
@@ -1815,10 +1852,6 @@ public class AutoModerClient implements ClientModInitializer {
         );
     }
 
-    /**
-     * Общая логика проверки причины наказания (и для авто-перехвата чата, и для копирования в буфер).
-     * @return true, если запущена проверка/наказание по нарушению; false, если причина корректна.
-     */
     private boolean evaluateAndProcessDonatorPunishment(
             String donatorNick,
             String victimNick,
@@ -1832,7 +1865,7 @@ public class AutoModerClient implements ClientModInitializer {
             boolean fromClipboard
     ) {
         String reason = cleanReasonText(rawReason);
-        String prefix = fromClipboard ? "§b[Буфер-Дон]" : "§e[Авто-Дон]";
+        String prefix = fromClipboard ? "§b[Лист-Буфер]" : "§e[Авто-Дон]";
 
         // 1. Проверка выдачи 5.12 / 5.13 / 5.14 / 5.15 через /shist жертвы
         Matcher rule512M = DONATOR_PUNISH_RULE_PATTERN.matcher(reason);
@@ -2150,29 +2183,6 @@ public class AutoModerClient implements ClientModInitializer {
                 c.offenseDate,
                 c.offenseDateTime,
                 c.victimAlreadyRevoked,
-                now
-        );
-    }
-
-    private void startDonatorHistVerification(
-            String donatorNick,
-            String victimNick,
-            DonatorActionType actionType,
-            String overrideRuleWithDetails,
-            String details,
-            String targetPort,
-            long now
-    ) {
-        startDonatorHistVerification(
-                donatorNick,
-                victimNick,
-                actionType,
-                overrideRuleWithDetails,
-                details,
-                targetPort,
-                lastListOffenseDate,
-                lastListOffenseDateTime,
-                lastListAlreadyRevoked,
                 now
         );
     }
@@ -2557,7 +2567,7 @@ public class AutoModerClient implements ClientModInitializer {
             lines.add("§7• §fЧит-радар §aВКЛ");
         }
         if (pendingAccountIpCheck != null) {
-            lines.add("§7• §eIP-Check: §f" + pendingAccountIpCheck.targetNick + " (" + pendingAccountIpCheck.currentPage + "/" + pendingAccountIpCheck.totalPages + ")");
+            lines.add("§7• §eIP-Check: §f" + pendingAccountIpCheck.targetNick + " (стр. " + pendingAccountIpCheck.currentPage + ")");
         }
         if (activeCheatCheck != null) {
             lines.add("§7• §cПроверка 5.1: §f" + activeCheatCheck.targetNick);
