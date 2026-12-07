@@ -55,7 +55,21 @@ public class AutoModerScreen extends Screen {
         this.panelX = (this.width - this.panelW) / 2;
         this.panelY = (this.height - this.panelH) / 2;
 
-        // Вкладки сверху
+        // Кнопка закрытия
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§c✕"), btn -> this.close())
+                .dimensions(this.panelX + this.panelW - 26, this.panelY + 6, 18, 16)
+                .build());
+
+        int leftX = this.panelX + 16;
+        int colW = this.panelW - 32;
+
+        // Если не авторизован — показываем только экран авторизации через меню
+        if (!DatabaseManager.isAuthorized()) {
+            initAuthWidgets(leftX, this.panelY + 34, colW);
+            return;
+        }
+
+        // Вкладки сверху (доступны только после авторизации)
         Tab[] tabs = Tab.values();
         int tabGap = 4;
         int tabW = (this.panelW - 24 - tabGap * (tabs.length - 1)) / tabs.length;
@@ -71,19 +85,7 @@ public class AutoModerScreen extends Screen {
             }).dimensions(tx, tabY, tabW, 20).build());
         }
 
-        // Кнопка закрытия
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("§c✕"), btn -> this.close())
-                .dimensions(this.panelX + this.panelW - 26, this.panelY + 6, 18, 16)
-                .build());
-
         int contentY = this.panelY + 58;
-        int leftX = this.panelX + 16;
-        int colW = this.panelW - 32;
-
-        if (!DatabaseManager.isAuthorized()) {
-            initAuthWidgets(leftX, contentY, colW);
-            return;
-        }
 
         switch (currentTab) {
             case MODULES -> initModulesWidgets(leftX, contentY, colW);
@@ -96,22 +98,33 @@ public class AutoModerScreen extends Screen {
     }
 
     private void initAuthWidgets(int x, int y, int w) {
-        this.nickRegBox = new TextFieldWidget(this.textRenderer, x, y + 36, w - 110, 20, Text.literal("Ник хелпера"));
+        this.nickRegBox = new TextFieldWidget(this.textRenderer, x, y + 52, w - 126, 20, Text.literal("Ник хелпера"));
         this.nickRegBox.setMaxLength(24);
-        this.nickRegBox.setText(AutoModerClient.config.myNick != null ? AutoModerClient.config.myNick : "");
+        String defaultNick = (AutoModerClient.config.myNick != null && !AutoModerClient.config.myNick.isBlank())
+                ? AutoModerClient.config.myNick
+                : MinecraftClient.getInstance().getSession().getUsername();
+        this.nickRegBox.setText(defaultNick != null ? defaultNick : "");
         this.addDrawableChild(this.nickRegBox);
 
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("§aПривязать ник"), btn -> {
-            String nick = this.nickRegBox.getText().trim();
-            if (!nick.isEmpty()) {
-                DatabaseManager.registerNickAsync(nick).thenRun(() ->
-                        MinecraftClient.getInstance().execute(this::clearAndInit));
-            }
-        }).dimensions(x + w - 104, y + 36, 104, 20).build());
+        boolean checking = DatabaseManager.getAuthState() == DatabaseManager.AuthState.CHECKING;
+        ButtonWidget authBtn = ButtonWidget.builder(
+                Text.literal(checking ? "§eПроверка..." : "§aВойти и привязать"),
+                btn -> {
+                    String nick = this.nickRegBox.getText().trim();
+                    if (!nick.isEmpty() && DatabaseManager.getAuthState() != DatabaseManager.AuthState.CHECKING) {
+                        DatabaseManager.registerNickAsync(nick).thenRun(() ->
+                                MinecraftClient.getInstance().execute(this::clearAndInit));
+                        this.clearAndInit();
+                    }
+                }
+        ).dimensions(x + w - 120, y + 52, 120, 20).build();
+        authBtn.active = !checking;
+        this.addDrawableChild(authBtn);
 
-        this.addDrawableChild(ButtonWidget.builder(Text.literal("§7Обновить статус"), btn ->
-                DatabaseManager.verifySavedNickAsync()
-        ).dimensions(x, y + 66, 130, 20).build());
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§7Обновить статус"), btn -> {
+            DatabaseManager.verifySavedNickAsync();
+            this.clearAndInit();
+        }).dimensions(x, y + 82, 130, 20).build());
     }
 
     private void initModulesWidgets(int x, int y, int w) {
@@ -329,13 +342,19 @@ public class AutoModerScreen extends Screen {
         super.render(ctx, mouseX, mouseY, delta);
 
         int x = panelX + 16;
-        int y = panelY + 58;
 
         if (!DatabaseManager.isAuthorized()) {
-            ctx.drawTextWithShadow(this.textRenderer, "§cДоступ ограничен. Привяжите ник из списка хелперов:", x, y + 4, 0xFFFFFFFF);
-            ctx.drawTextWithShadow(this.textRenderer, "§7Статус: §e" + DatabaseManager.getDetailedStatus(), x, y + 18, 0xFFFFFFFF);
+            int ay = panelY + 34;
+            ctx.drawTextWithShadow(this.textRenderer, "§6§lАвторизация персонала", x, ay, 0xFFFFFFFF);
+            ctx.drawTextWithShadow(this.textRenderer, "§7Введите ваш ник хелпера. После первой привязки ник закрепляется за этим ПК.", x, ay + 14, 0xFFFFFFFF);
+
+            String statusColor = DatabaseManager.getAuthState() == DatabaseManager.AuthState.HWID_MISMATCH ? "§c" : "§e";
+            ctx.drawTextWithShadow(this.textRenderer, "§7Статус: " + statusColor + DatabaseManager.getDetailedStatus(), x, ay + 30, 0xFFFFFFFF);
+            ctx.drawTextWithShadow(this.textRenderer, "§8ID вашего устройства (HWID): §7" + DatabaseManager.getShortHwidPreview(), x, ay + 112, 0xFFFFFFFF);
             return;
         }
+
+        int y = panelY + 58;
 
         switch (currentTab) {
             case MODULES -> {
@@ -402,6 +421,7 @@ public class AutoModerScreen extends Screen {
                 ctx.drawTextWithShadow(this.textRenderer, "§7Discord для /ww:", x, y + 6, 0xFFFFFFFF);
                 ctx.drawTextWithShadow(this.textRenderer, "§7API токен 2ip.io:", x, y + 34, 0xFFFFFFFF);
                 ctx.drawTextWithShadow(this.textRenderer, "§7Ожидание причины (сек):", x, y + 62, 0xFFFFFFFF);
+                ctx.drawTextWithShadow(this.textRenderer, "§8Защита аккаунта: §aАктивна (HWID " + DatabaseManager.getShortHwidPreview() + ")", x, y + 124, 0xFFFFFFFF);
             }
         }
     }
