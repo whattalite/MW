@@ -366,7 +366,7 @@ public class AutoModerScreen extends Screen {
         ctx.drawText(this.textRenderer, "§fАктивные модули", x + 8, modY + 7, 0xFFFFFFFF, true);
 
         int ly = modY + 21;
-        ctx.drawText(this.textRenderer, "§a✔ §fАвто-Дон (" + (AutoModerClient.config.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ") + "§f) + проверка скопированных наказаний", x + 8, ly, 0xFFE2E8F0, false);
+        ctx.drawText(this.textRenderer, "§a✔ §fАвто-Дон (" + (AutoModerClient.config.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ") + "§f) + мгновенный бан при копировании из чата", x + 8, ly, 0xFFE2E8F0, false);
         ly += 13;
         ctx.drawText(this.textRenderer, "§a✔ §f5.3 Авто + Буфер + /ipcheck <ник> (передача ≥ 400 км)", x + 8, ly, 0xFFE2E8F0, false);
         ly += 13;
@@ -404,9 +404,9 @@ public class AutoModerScreen extends Screen {
         ty += 13;
         ctx.drawText(this.textRenderer, "§b2. §7Выбирает основной не-VPN IP (где счётчик §fxN > 1§7).", x + 8, ty, 0xFF94A3B8, false);
         ty += 13;
-        ctx.drawText(this.textRenderer, "§b3. §7Пробивает города через 2IP / GeoIP и отсеивает VPN.", x + 8, ty, 0xFF94A3B8, false);
+        ctx.drawText(this.textRenderer, "§b3. §7Пробивает города через 2IP / GeoIP после каждой страницы.", x + 8, ty, 0xFF94A3B8, false);
         ty += 13;
-        ctx.drawText(this.textRenderer, "§b4. §7Если расстояние между городами §c≥ 400 км §7— оповещает в чат.", x + 8, ty, 0xFF94A3B8, false);
+        ctx.drawText(this.textRenderer, "§b4. §7Как только найден вход §c≥ 400 км §7— сразу останавливается.", x + 8, ty, 0xFF94A3B8, false);
     }
 
     private void renderStatsTab(DrawContext ctx, int x, int y, int w) {
@@ -497,7 +497,7 @@ public class AutoModerScreen extends Screen {
         ry += 14;
         ctx.drawText(this.textRenderer, "§6Мут (5.13, 2h): §f5.1–5.10, 5.12–5.16, 5.18–5.19, 6.2–6.4, 7.4–10.0", x + 8, ry, 0xFFE2E8F0, false);
         ry += 14;
-        ctx.drawText(this.textRenderer, "§bКик / Варн (5.14, 1h / 5.15, 30m): §f5.1–5.7, 5.9–5.10, 5.12–5.19, 6.1–10.0", x + 8, ry, 0xFFE2E8F0, false);
+        ctx.drawText(this.textRenderer, "§bКик (5.14, 1h) / Варн (5.15, 30m): §f5.1–5.7, 5.9–5.10, 5.12–5.19, 6.1–10.0", x + 8, ry, 0xFFE2E8F0, false);
         ry += 18;
         ctx.drawText(this.textRenderer, "§aКоманды: §f/ipcheck, /note, /delnote, /notes, /qq, /ww, /wwban", x + 8, ry, 0xFF94A3B8, false);
     }
