@@ -6,8 +6,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
@@ -30,6 +30,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.Vec3;
+import org.lwjgl.glfw.GLFW;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -617,21 +618,22 @@ public class AutoModerClient implements ClientModInitializer {
         ensureStatsPeriodCurrent();
         DatabaseManager.verifySavedNickAsync();
 
-        int f8Code = InputConstants.getKey("key.keyboard.f8").getValue();
-        int leftAltCode = InputConstants.getKey("key.keyboard.left.alt").getValue();
+        KeyMapping.Category modCategory = KeyMapping.Category.register(
+                ResourceLocation.fromNamespaceAndPath(MOD_ID, "general")
+        );
 
         toggleModKey = KeyBindingHelper.registerKeyMapping(new KeyMapping(
                 "key.automoder.toggle",
                 InputConstants.Type.KEYSYM,
-                f8Code,
-                "category.automoder.general"
+                GLFW.GLFW_KEY_F8,
+                modCategory
         ));
 
         openMenuKey = KeyBindingHelper.registerKeyMapping(new KeyMapping(
                 "key.automoder.menu",
                 InputConstants.Type.KEYSYM,
-                leftAltCode,
-                "category.automoder.general"
+                GLFW.GLFW_KEY_LEFT_ALT,
+                modCategory
         ));
 
         registerCommands();
@@ -642,15 +644,14 @@ public class AutoModerClient implements ClientModInitializer {
 
     private void registerCommands() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
-            // Основная команда /automoder
-            dispatcher.register(ClientCommandManager.literal("automoder")
+            dispatcher.register(ClientCommands.literal("automoder")
                     .executes(ctx -> {
                         Minecraft.getInstance().execute(() ->
                                 Minecraft.getInstance().setScreen(new AutoModerScreen()));
                         return 1;
                     })
-                    .then(ClientCommandManager.literal("reg")
-                            .then(ClientCommandManager.argument("nick", word())
+                    .then(ClientCommands.literal("reg")
+                            .then(ClientCommands.argument("nick", word())
                                     .executes(ctx -> {
                                         String nick = getString(ctx, "nick").trim();
                                         info("§7Проверка и привязка ника §e" + nick + " §7в базе данных...");
@@ -664,7 +665,7 @@ public class AutoModerClient implements ClientModInitializer {
                                                 }));
                                         return 1;
                                     })))
-                    .then(ClientCommandManager.literal("sync")
+                    .then(ClientCommands.literal("sync")
                             .executes(ctx -> {
                                 DatabaseManager.syncAllAsync().thenRun(() ->
                                         Minecraft.getInstance().execute(() ->
@@ -672,23 +673,23 @@ public class AutoModerClient implements ClientModInitializer {
                                                         + "§a, заметок: §e" + DatabaseManager.getAllNotesSnapshot().size())));
                                 return 1;
                             }))
-                    .then(ClientCommandManager.literal("note")
-                            .then(ClientCommandManager.argument("nick", word())
-                                    .then(ClientCommandManager.argument("text", greedyString())
+                    .then(ClientCommands.literal("note")
+                            .then(ClientCommands.argument("nick", word())
+                                    .then(ClientCommands.argument("text", greedyString())
                                             .executes(ctx -> {
                                                 saveNoteFromCommand(getString(ctx, "nick"), getString(ctx, "text"));
                                                 return 1;
                                             }))))
-                    .then(ClientCommandManager.literal("delnote")
-                            .then(ClientCommandManager.argument("nick", word())
+                    .then(ClientCommands.literal("delnote")
+                            .then(ClientCommands.argument("nick", word())
                                     .executes(ctx -> {
                                         deleteNoteFromCommand(getString(ctx, "nick"));
                                         return 1;
                                     })))
-                    .then(ClientCommandManager.literal("admin")
-                            .then(ClientCommandManager.argument("key", word())
-                                    .then(ClientCommandManager.literal("addhelper")
-                                            .then(ClientCommandManager.argument("nick", word())
+                    .then(ClientCommands.literal("admin")
+                            .then(ClientCommands.argument("key", word())
+                                    .then(ClientCommands.literal("addhelper")
+                                            .then(ClientCommands.argument("nick", word())
                                                     .executes(ctx -> {
                                                         if (!DatabaseManager.checkAdminKey(getString(ctx, "key"))) {
                                                             info("§cНеверный админ-ключ.");
@@ -699,8 +700,8 @@ public class AutoModerClient implements ClientModInitializer {
                                                         info("§aИгрок §e" + target + " §aдобавлен в хелперы.");
                                                         return 1;
                                                     })))
-                                    .then(ClientCommandManager.literal("delhelper")
-                                            .then(ClientCommandManager.argument("nick", word())
+                                    .then(ClientCommands.literal("delhelper")
+                                            .then(ClientCommands.argument("nick", word())
                                                     .executes(ctx -> {
                                                         if (!DatabaseManager.checkAdminKey(getString(ctx, "key"))) {
                                                             info("§cНеверный админ-ключ.");
@@ -711,8 +712,8 @@ public class AutoModerClient implements ClientModInitializer {
                                                         info("§eИгрок §c" + target + " §eудалён из хелперов.");
                                                         return 1;
                                                     })))
-                                    .then(ClientCommandManager.literal("unlock")
-                                            .then(ClientCommandManager.argument("nick", word())
+                                    .then(ClientCommands.literal("unlock")
+                                            .then(ClientCommands.argument("nick", word())
                                                     .executes(ctx -> {
                                                         if (!DatabaseManager.checkAdminKey(getString(ctx, "key"))) {
                                                             info("§cНеверный админ-ключ.");
@@ -725,14 +726,13 @@ public class AutoModerClient implements ClientModInitializer {
                                                     })))))
             );
 
-            // Проверка аккаунта на передачу: /ipcheck <ник> и /ipcheck stop
-            dispatcher.register(ClientCommandManager.literal("ipcheck")
-                    .then(ClientCommandManager.literal("stop")
+            dispatcher.register(ClientCommands.literal("ipcheck")
+                    .then(ClientCommands.literal("stop")
                             .executes(ctx -> {
                                 stopAccountIpCheck();
                                 return 1;
                             }))
-                    .then(ClientCommandManager.argument("target", word())
+                    .then(ClientCommands.argument("target", word())
                             .executes(ctx -> {
                                 String arg = getString(ctx, "target").trim();
                                 if (arg.equalsIgnoreCase("stop") || arg.equalsIgnoreCase("отмена")) {
@@ -743,9 +743,8 @@ public class AutoModerClient implements ClientModInitializer {
                                 return 1;
                             })));
 
-            // Система /note, /delnote, /notes
-            dispatcher.register(ClientCommandManager.literal("note")
-                    .then(ClientCommandManager.argument("nick", word())
+            dispatcher.register(ClientCommands.literal("note")
+                    .then(ClientCommands.argument("nick", word())
                             .executes(ctx -> {
                                 String target = getString(ctx, "nick").trim();
                                 DatabaseManager.PlayerNote note = DatabaseManager.getNote(target);
@@ -756,20 +755,20 @@ public class AutoModerClient implements ClientModInitializer {
                                 }
                                 return 1;
                             })
-                            .then(ClientCommandManager.argument("text", greedyString())
+                            .then(ClientCommands.argument("text", greedyString())
                                     .executes(ctx -> {
                                         saveNoteFromCommand(getString(ctx, "nick"), getString(ctx, "text"));
                                         return 1;
                                     }))));
 
-            dispatcher.register(ClientCommandManager.literal("delnote")
-                    .then(ClientCommandManager.argument("nick", word())
+            dispatcher.register(ClientCommands.literal("delnote")
+                    .then(ClientCommands.argument("nick", word())
                             .executes(ctx -> {
                                 deleteNoteFromCommand(getString(ctx, "nick"));
                                 return 1;
                             })));
 
-            dispatcher.register(ClientCommandManager.literal("notes")
+            dispatcher.register(ClientCommands.literal("notes")
                     .executes(ctx -> {
                         Collection<DatabaseManager.PlayerNote> notes = DatabaseManager.getAllNotesSnapshot();
                         if (notes.isEmpty()) {
@@ -783,8 +782,7 @@ public class AutoModerClient implements ClientModInitializer {
                         return 1;
                     }));
 
-            // Лог нарушений чата /qq
-            dispatcher.register(ClientCommandManager.literal("qq")
+            dispatcher.register(ClientCommands.literal("qq")
                     .executes(ctx -> {
                         List<ChatViolationEntry> snapshot;
                         synchronized (chatViolationLogs) {
@@ -805,17 +803,16 @@ public class AutoModerClient implements ClientModInitializer {
                         return 1;
                     }));
 
-            // Проверка на читы /ww и /wwban
-            dispatcher.register(ClientCommandManager.literal("ww")
-                    .then(ClientCommandManager.argument("nick", word())
+            dispatcher.register(ClientCommands.literal("ww")
+                    .then(ClientCommands.argument("nick", word())
                             .executes(ctx -> {
                                 startCheatCheck(getString(ctx, "nick").trim());
                                 return 1;
                             })));
 
-            dispatcher.register(ClientCommandManager.literal("wwban")
-                    .then(ClientCommandManager.argument("nick", word())
-                            .then(ClientCommandManager.argument("reason", greedyString())
+            dispatcher.register(ClientCommands.literal("wwban")
+                    .then(ClientCommands.argument("nick", word())
+                            .then(ClientCommands.argument("reason", greedyString())
                                     .executes(ctx -> {
                                         String nick = getString(ctx, "nick").trim();
                                         String reason = getString(ctx, "reason").trim();
@@ -2131,7 +2128,6 @@ public class AutoModerClient implements ClientModInitializer {
 
         String portSuffix = (s.targetPort != null && !s.targetPort.isEmpty()) ? " server:" + s.targetPort : "";
 
-        // Сценарий 1: Жертва действительно выдавала некорректное наказание
         if (s.victimActualWrongAction != null) {
             DonatorActionType realViolation = s.victimActualWrongAction;
 
@@ -2155,7 +2151,6 @@ public class AutoModerClient implements ClientModInitializer {
             return;
         }
 
-        // Сценарий 2: У жертвы в /shist вообще не было нарушений — перебаниваем обоих
         info("§c[Авто-Дон] §7В /shist §e" + s.victimNick + " §7нарушений не найдено — перебаниваю обоих (§e"
                 + s.donatorNick + " §7и §e" + s.victimNick + "§7)!");
 
@@ -2776,7 +2771,7 @@ public class AutoModerClient implements ClientModInitializer {
         HudElementRegistry.attachElementAfter(
                 VanillaHudElements.HOTBAR,
                 ResourceLocation.fromNamespaceAndPath(MOD_ID, "hud"),
-                (ctx, tickCounter) -> {
+                (ctx, deltaTracker) -> {
                     Minecraft client = Minecraft.getInstance();
                     if (client.level == null || client.player == null) return;
 
