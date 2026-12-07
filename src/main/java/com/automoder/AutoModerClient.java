@@ -2898,12 +2898,12 @@ public class AutoModerClient implements ClientModInitializer {
             }
             if (active.isEmpty()) continue;
 
-            active.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
+            active.sort((a, b) -> Double.compare(((Map.Entry<String, Double>) b).getValue(), ((Map.Entry<String, Double>) a).getValue()));
             StringBuilder sb = new StringBuilder();
             int limit = Math.min(4, active.size());
             for (int i = 0; i < limit; i++) {
                 if (i != 0) sb.append(" ");
-                Map.Entry<String, Double> e = active.get(i);
+                Map.Entry<String, Double> e = (Map.Entry<String, Double>) active.get(i);
                 sb.append(e.getKey()).append(":").append(e.getValue().intValue()).append("%");
             }
             String label = sb.toString();
