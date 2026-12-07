@@ -2,6 +2,8 @@ package com.automoder;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
@@ -28,6 +30,10 @@ import org.lwjgl.glfw.GLFW;
 
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -39,6 +45,7 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.TemporalAdjusters;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -52,6 +59,10 @@ public class AutoModerClient implements ClientModInitializer {
     public static final String MOD_ID = "automoder";
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Path CONFIG_PATH = FabricLoader.getInstance().getConfigDir().resolve("automoder.json");
+    private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(6))
+            .followRedirects(HttpClient.Redirect.NORMAL)
+            .build();
 
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final DateTimeFormatter SERVER_DATE_FMT = DateTimeFormatter.ofPattern("dd.MM.yyyy");
@@ -91,7 +102,39 @@ public class AutoModerClient implements ClientModInitializer {
     private static String lastClipboardText = "";
     private static long lastPlaytimeTickMs = 0L;
 
-    // --- Активная проверка /ww (5.1) с таймером на 5 минут в правом верхнем углу ---
+    // --- Проверка аккаунта на передачу (/ipcheck <ник>) ---
+    public record IpGeoInfo(
+            String ip,
+            String country,
+            String city,
+            String isp,
+            double lat,
+            double lon,
+            boolean vpnOrHosting,
+            boolean valid
+    ) {}
+
+    private static class PendingAccountIpCheck {
+        final String targetNick;
+        int currentPage = 1;
+        int totalPages = 1;
+        final int maxPagesToScan = 12;
+        final Map<String, Integer> ipCounts = new LinkedHashMap<>();
+        final List<String> ipOrder = new ArrayList<>();
+        final List<String> foundAlts = new ArrayList<>();
+        boolean headerSeenOnCurrentPage = false;
+        long pageDeadlineMs;
+
+        PendingAccountIpCheck(String targetNick, long deadlineMs) {
+            this.targetNick = targetNick;
+            this.pageDeadlineMs = deadlineMs;
+        }
+    }
+
+    private static PendingAccountIpCheck pendingAccountIpCheck = null;
+    private static final Map<String, IpGeoInfo> geoCache = new ConcurrentHashMap<>();
+
+    // --- Активная проверка /ww (5.1) ---
     public static class ActiveCheatCheck {
         public final String targetNick;
         public final long startTimeMs;
@@ -135,6 +178,21 @@ public class AutoModerClient implements ClientModInitializer {
     // --- Регулярные выражения чата и правил ---
     private static final Pattern CHAT_MSG_PATTERN = Pattern.compile(
             "^(?:\\[\\d{2}:\\d{2}:\\d{2}\\]\\s*)?(?:\\[[^\\]]+\\]\\s*)*(?:[^⇨»:\\n]{0,45}?\\s)?(~?[" + DISPLAY_NICK_CHARS + "]{2,28})(?:\\s+(?:\\[[^\\]]+\\]|#[^\\s⇨»:\\[\\]]+|[^\\sA-Za-zА-Яа-яЁё0-9_⇨»:]))*\\s*(?:⇨|»|:)\\s*(.+)$",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+
+    private static final Pattern IPHIST_HEADER_PATTERN = Pattern.compile(
+            "История\\s+входов\\s+для\\s+игрока\\s+([" + NICK_CHARS + "]{2,24})",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+
+    private static final Pattern IPHIST_PAGE_PATTERN = Pattern.compile(
+            "\\(?страница\\s+(\\d+)\\s+из\\s+(\\d+)\\)?",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
+    );
+
+    private static final Pattern IPHIST_ENTRY_PATTERN = Pattern.compile(
+            "-\\s*\\[\\d{2}\\.\\d{2}\\.\\d{4}\\]\\s*([" + NICK_CHARS + "]{2,24})\\s*:\\s*(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})(?:\\s*\\(x(\\d+)\\))?",
             Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE
     );
 
@@ -280,7 +338,7 @@ public class AutoModerClient implements ClientModInitializer {
                 "7.1", "7.2", "7.3", "7.4", "7.5", "7.6", "7.7", "7.8", "7.9", "7.10",
                 "8.1", "8.2"
         )),
-        WARN("5.15", "1h", true, Set.of(
+        WARN("5.15", "30m", true, Set.of(
                 "5.1", "5.2", "5.3", "5.4", "5.5", "5.6", "5.7", "5.9", "5.10",
                 "5.12", "5.13", "5.14", "5.15", "5.16", "5.17", "5.18", "5.19",
                 "6.1", "6.2", "6.3", "6.4",
@@ -621,6 +679,14 @@ public class AutoModerClient implements ClientModInitializer {
                                                     })))))
             );
 
+            // Проверка аккаунта на передачу: /ipcheck <ник>
+            dispatcher.register(ClientCommandManager.literal("ipcheck")
+                    .then(ClientCommandManager.argument("nick", word())
+                            .executes(ctx -> {
+                                startAccountIpCheck(getString(ctx, "nick").trim());
+                                return 1;
+                            })));
+
             // Система /note, /delnote, /notes
             dispatcher.register(ClientCommandManager.literal("note")
                     .then(ClientCommandManager.argument("nick", word())
@@ -703,6 +769,315 @@ public class AutoModerClient implements ClientModInitializer {
                                     }))));
         });
     }
+
+    // =========================================================================
+    // ПРОВЕРКА АККАУНТА НА ПЕРЕДАЧУ (/IPCHECK <НИК>)
+    // =========================================================================
+
+    public static void startAccountIpCheck(String targetNick) {
+        if (targetNick == null || targetNick.isBlank()) return;
+        String nick = targetNick.trim();
+
+        pendingAccountIpCheck = new PendingAccountIpCheck(nick, System.currentTimeMillis() + 3200L);
+        ignoreListParsingUntilMs = System.currentTimeMillis() + 3500L;
+
+        info("§b[IP-Check] §7Запускаю проверку аккаунта §e" + nick + " §7(/alts + /iphist)...");
+        enqueueCommand("alts " + nick);
+        enqueueCommand("iphist " + nick);
+    }
+
+    private boolean handleAccountIpCheckChatLine(String raw, long now) {
+        PendingAccountIpCheck chk = pendingAccountIpCheck;
+        if (chk == null) return false;
+
+        String lower = raw.toLowerCase(Locale.ROOT);
+        String targetLower = chk.targetNick.toLowerCase(Locale.ROOT);
+
+        Matcher hM = IPHIST_HEADER_PATTERN.matcher(raw);
+        if (hM.find() && hM.group(1).equalsIgnoreCase(chk.targetNick)) {
+            ignoreListParsingUntilMs = now + 2000L;
+            chk.headerSeenOnCurrentPage = true;
+            chk.pageDeadlineMs = now + 1100L;
+
+            Matcher pM = IPHIST_PAGE_PATTERN.matcher(raw);
+            if (pM.find()) {
+                try {
+                    chk.currentPage = Integer.parseInt(pM.group(1));
+                    chk.totalPages = Integer.parseInt(pM.group(2));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            return true;
+        }
+
+        Matcher pM = IPHIST_PAGE_PATTERN.matcher(raw);
+        if (pM.find() && chk.headerSeenOnCurrentPage) {
+            ignoreListParsingUntilMs = now + 1800L;
+            chk.pageDeadlineMs = now + 1000L;
+            try {
+                chk.currentPage = Integer.parseInt(pM.group(1));
+                chk.totalPages = Integer.parseInt(pM.group(2));
+            } catch (NumberFormatException ignored) {
+            }
+            return true;
+        }
+
+        Matcher entryM = IPHIST_ENTRY_PATTERN.matcher(raw);
+        if (entryM.find()) {
+            String rowNick = entryM.group(1);
+            String ip = entryM.group(2);
+            int count = 1;
+            if (entryM.group(3) != null) {
+                try {
+                    count = Integer.parseInt(entryM.group(3));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+
+            if (rowNick.equalsIgnoreCase(chk.targetNick) || chk.headerSeenOnCurrentPage) {
+                ignoreListParsingUntilMs = now + 1800L;
+                chk.pageDeadlineMs = now + 900L;
+
+                if (!chk.ipCounts.containsKey(ip)) {
+                    chk.ipOrder.add(ip);
+                    chk.ipCounts.put(ip, count);
+                } else {
+                    chk.ipCounts.put(ip, Math.max(chk.ipCounts.get(ip), count));
+                }
+                return true;
+            }
+        }
+
+        if ((lower.contains("твинк") || lower.contains("аккаунт") || lower.contains("alts")) && lower.contains(targetLower)) {
+            ignoreListParsingUntilMs = now + 1500L;
+            chk.pageDeadlineMs = now + 1200L;
+            Matcher nickM = Pattern.compile("\\b([" + NICK_CHARS + "]{3,24})\\b").matcher(raw);
+            while (nickM.find()) {
+                String n = nickM.group(1);
+                String nl = n.toLowerCase(Locale.ROOT);
+                if (!nl.equals(targetLower) && !nl.equals("игрок") && !nl.equals("игрока")
+                        && !nl.equals("твинки") && !nl.equals("аккаунты") && !nl.equals("история")
+                        && !chk.foundAlts.contains(n)) {
+                    chk.foundAlts.add(n);
+                }
+            }
+            return true;
+        }
+
+        return false;
+    }
+
+    private void onAccountIpCheckPageTimeout(long now) {
+        PendingAccountIpCheck chk = pendingAccountIpCheck;
+        if (chk == null) return;
+
+        int nextPage = chk.currentPage + 1;
+        int limit = Math.min(chk.totalPages, chk.maxPagesToScan);
+
+        if (chk.headerSeenOnCurrentPage && nextPage <= limit) {
+            chk.currentPage = nextPage;
+            chk.headerSeenOnCurrentPage = false;
+            chk.pageDeadlineMs = now + 2200L;
+            ignoreListParsingUntilMs = now + 2500L;
+            enqueueCommand("iphist " + chk.targetNick + " " + nextPage);
+            return;
+        }
+
+        pendingAccountIpCheck = null;
+        analyzeCollectedIpsForTransfer(chk);
+    }
+
+    private static void analyzeCollectedIpsForTransfer(PendingAccountIpCheck chk) {
+        if (chk.ipOrder.isEmpty()) {
+            info("§e[IP-Check] §7Не удалось получить список IP для §e" + chk.targetNick + "§7.");
+            return;
+        }
+
+        info("§b[IP-Check] §7Собрано уникальных IP: §e" + chk.ipOrder.size()
+                + " §7(проверено стр. " + chk.currentPage + " из " + chk.totalPages + "). Запрашиваю геолокацию...");
+
+        List<CompletableFuture<IpGeoInfo>> futures = new ArrayList<>();
+        for (String ip : chk.ipOrder) {
+            futures.add(lookupIpGeoAsync(ip));
+        }
+
+        CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).thenRun(() -> {
+            List<IpGeoInfo> resolved = new ArrayList<>();
+            for (CompletableFuture<IpGeoInfo> f : futures) {
+                IpGeoInfo g = f.join();
+                if (g != null && g.valid()) {
+                    resolved.add(g);
+                }
+            }
+
+            MinecraftClient.getInstance().execute(() -> {
+                if (resolved.isEmpty()) {
+                    info("§c[IP-Check] §7Не удалось определить геолокацию IP-адресов.");
+                    return;
+                }
+
+                IpGeoInfo mainGeo = null;
+                int bestCount = 0;
+
+                for (IpGeoInfo g : resolved) {
+                    if (g.vpnOrHosting()) continue;
+                    int cnt = chk.ipCounts.getOrDefault(g.ip(), 1);
+                    if (cnt > 1 && cnt > bestCount) {
+                        bestCount = cnt;
+                        mainGeo = g;
+                    }
+                }
+
+                if (mainGeo == null) {
+                    for (IpGeoInfo g : resolved) {
+                        if (!g.vpnOrHosting()) {
+                            mainGeo = g;
+                            bestCount = chk.ipCounts.getOrDefault(g.ip(), 1);
+                            break;
+                        }
+                    }
+                }
+
+                if (mainGeo == null) {
+                    info("§e[IP-Check] §7Все найденные IP у §e" + chk.targetNick + " §7определились как VPN/хостинг.");
+                    return;
+                }
+
+                info("§a[IP-Check] §7Основной IP §e" + chk.targetNick + "§7: §f" + mainGeo.ip()
+                        + " §8(x" + bestCount + ") §7— §b" + mainGeo.city() + ", " + mainGeo.country()
+                        + " §8[" + mainGeo.isp() + "]");
+
+                boolean foundSuspicious = false;
+                for (IpGeoInfo other : resolved) {
+                    if (other.ip().equals(mainGeo.ip())) continue;
+                    if (other.vpnOrHosting()) {
+                        continue;
+                    }
+
+                    double distKm = haversineKm(mainGeo.lat(), mainGeo.lon(), other.lat(), other.lon());
+                    if (distKm >= 400.0) {
+                        foundSuspicious = true;
+                        int otherCnt = chk.ipCounts.getOrDefault(other.ip(), 1);
+                        info("§c§l[ПЕРЕДАЧА АККАУНТА?] §e" + chk.targetNick
+                                + " §7| Расстояние: §c" + Math.round(distKm) + " км");
+                        info("§7  • Основной IP: §f" + mainGeo.ip() + " §8(x" + bestCount + ") §7— §a"
+                                + mainGeo.city() + ", " + mainGeo.country() + " §8(" + mainGeo.isp() + ")");
+                        info("§7  • Другой IP:   §f" + other.ip() + " §8(x" + otherCnt + ") §7— §c"
+                                + other.city() + ", " + other.country() + " §8(" + other.isp() + ")");
+                        recordActionLog(chk.targetNick, "IP-Check (" + Math.round(distKm) + " км)", mainGeo.ip() + " ↔ " + other.ip());
+                    }
+                }
+
+                if (!foundSuspicious) {
+                    info("§a[IP-Check] §7Подозрительных не-VPN входов (≥ 400 км) у §e" + chk.targetNick + " §7не обнаружено.");
+                }
+            });
+        });
+    }
+
+    private static CompletableFuture<IpGeoInfo> lookupIpGeoAsync(String ip) {
+        IpGeoInfo cached = geoCache.get(ip);
+        if (cached != null) {
+            return CompletableFuture.completedFuture(cached);
+        }
+
+        return CompletableFuture.supplyAsync(() -> {
+            if (config.twoIpToken != null && !config.twoIpToken.isBlank()) {
+                try {
+                    String url = "https://api.2ip.io/geo/" + ip + "?token=" + config.twoIpToken.trim();
+                    HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                            .timeout(Duration.ofSeconds(5))
+                            .header("User-Agent", "AutoModer/1.0")
+                            .GET()
+                            .build();
+                    HttpResponse<String> resp = HTTP_CLIENT.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    if (resp.statusCode() == 200) {
+                        JsonObject obj = JsonParser.parseString(resp.body()).getAsJsonObject();
+                        String city = obj.has("city") && !obj.get("city").isJsonNull() ? obj.get("city").getAsString() : "Неизвестно";
+                        String country = obj.has("country") && !obj.get("country").isJsonNull() ? obj.get("country").getAsString() : "";
+                        double lat = obj.has("lat") && !obj.get("lat").isJsonNull() ? obj.get("lat").getAsDouble() : 0.0;
+                        double lon = obj.has("lon") && !obj.get("lon").isJsonNull() ? obj.get("lon").getAsDouble() : 0.0;
+                        String isp = "";
+                        boolean hosting = false;
+                        if (obj.has("asn") && obj.get("asn").isJsonObject()) {
+                            JsonObject asn = obj.getAsJsonObject("asn");
+                            if (asn.has("name") && !asn.get("name").isJsonNull()) {
+                                isp = asn.get("name").getAsString();
+                            }
+                            if (asn.has("hosting") && !asn.get("hosting").isJsonNull()) {
+                                hosting = asn.get("hosting").getAsBoolean();
+                            }
+                        }
+                        if (lat != 0.0 || lon != 0.0) {
+                            IpGeoInfo res = new IpGeoInfo(ip, country, city, isp, lat, lon, hosting || isVpnIspName(isp), true);
+                            geoCache.put(ip, res);
+                            return res;
+                        }
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+
+            try {
+                String url = "http://ip-api.com/json/" + ip + "?lang=ru&fields=status,country,city,isp,as,lat,lon,proxy,hosting";
+                HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                        .timeout(Duration.ofSeconds(5))
+                        .header("User-Agent", "AutoModer/1.0")
+                        .GET()
+                        .build();
+                HttpResponse<String> resp = HTTP_CLIENT.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                if (resp.statusCode() == 200) {
+                    JsonObject obj = JsonParser.parseString(resp.body()).getAsJsonObject();
+                    if (obj.has("status") && "success".equalsIgnoreCase(obj.get("status").getAsString())) {
+                        String country = obj.has("country") ? obj.get("country").getAsString() : "";
+                        String city = obj.has("city") ? obj.get("city").getAsString() : "Неизвестно";
+                        String isp = obj.has("isp") ? obj.get("isp").getAsString() : "";
+                        String as = obj.has("as") ? obj.get("as").getAsString() : "";
+                        double lat = obj.has("lat") ? obj.get("lat").getAsDouble() : 0.0;
+                        double lon = obj.has("lon") ? obj.get("lon").getAsDouble() : 0.0;
+                        boolean proxy = obj.has("proxy") && obj.get("proxy").getAsBoolean();
+                        boolean hosting = obj.has("hosting") && obj.get("hosting").getAsBoolean();
+                        boolean isVpn = proxy || hosting || isVpnIspName(isp + " " + as);
+
+                        IpGeoInfo res = new IpGeoInfo(ip, country, city, isp, lat, lon, isVpn, true);
+                        geoCache.put(ip, res);
+                        return res;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+
+            return new IpGeoInfo(ip, "", "", "", 0.0, 0.0, false, false);
+        });
+    }
+
+    private static boolean isVpnIspName(String isp) {
+        if (isp == null || isp.isBlank()) return false;
+        String s = isp.toLowerCase(Locale.ROOT);
+        return s.contains("vpn") || s.contains("proxy") || s.contains("hosting")
+                || s.contains("ovh") || s.contains("hetzner") || s.contains("digitalocean")
+                || s.contains("amazon") || s.contains("aws") || s.contains("google cloud")
+                || s.contains("microsoft") || s.contains("azure") || s.contains("cloudflare")
+                || s.contains("mullvad") || s.contains("nordvpn") || s.contains("surfshark")
+                || s.contains("proton") || s.contains("vultr") || s.contains("linode")
+                || s.contains("contabo") || s.contains("aeza") || s.contains("selectel")
+                || s.contains("timeweb") || s.contains("firstbyte") || s.contains("datacenter");
+    }
+
+    private static double haversineKm(double lat1, double lon1, double lat2, double lon2) {
+        double r = 6371.0;
+        double dLat = Math.toRadians(lat2 - lat1);
+        double dLon = Math.toRadians(lon2 - lon1);
+        double a = Math.sin(dLat / 2) * Math.sin(dLat / 2)
+                + Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2))
+                * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        double c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        return r * c;
+    }
+
+    // =========================================================================
+    // ЗАМЕТКИ И ПРОВЕРКИ 5.1 (/WW)
+    // =========================================================================
 
     public static void saveNoteFromCommand(String target, String text) {
         if (target == null || target.isBlank() || text == null || text.isBlank()) return;
@@ -833,7 +1208,10 @@ public class AutoModerClient implements ClientModInitializer {
                 }
             }
 
-            // Тик активной проверки /ww
+            if (pendingAccountIpCheck != null && now >= pendingAccountIpCheck.pageDeadlineMs) {
+                onAccountIpCheckPageTimeout(now);
+            }
+
             if (activeCheatCheck != null) {
                 if ((now - activeCheatCheck.lastSeenCheckMs) >= 30_000L && !activeCheatCheck.targetLeftServer) {
                     activeCheatCheck.lastSeenCheckMs = now;
@@ -899,7 +1277,6 @@ public class AutoModerClient implements ClientModInitializer {
 
             long now = System.currentTimeMillis();
 
-            // 0. Отслеживание выхода проверяемого игрока при активном /ww
             if (activeCheatCheck != null && !activeCheatCheck.targetLeftServer) {
                 String lower = raw.toLowerCase(Locale.ROOT);
                 String tLower = activeCheatCheck.targetNick.toLowerCase(Locale.ROOT);
@@ -914,12 +1291,14 @@ public class AutoModerClient implements ClientModInitializer {
                 }
             }
 
-            // 0.5. Перехват ответа /realname для ника из /nickname (~ник)
+            if (pendingAccountIpCheck != null && handleAccountIpCheckChatLine(raw, now)) {
+                return;
+            }
+
             if (pendingRealnamePunish != null && handleRealnameChatLine(raw)) {
                 return;
             }
 
-            // 1. Обработка активных пайплайнов
             if (pending53SubnetCheck != null && handle53SubnetChatLine(raw, now)) {
                 return;
             }
@@ -933,20 +1312,19 @@ public class AutoModerClient implements ClientModInitializer {
                 return;
             }
 
-            // 2. Вход игрока на сервер: показ заметки из /note + Авто 5.3 по подсети (/iphist)
             if (raw.contains("зашел на сервер") || raw.contains("зашёл на сервер")) {
                 Matcher nm = Pattern.compile("([" + NICK_CHARS + "]{2,24})(?:\\s*\\([^)]+\\))?\\s+заш[её]л\\s+на\\s+сервер", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(raw);
                 if (nm.find()) {
                     String joinedNick = nm.group(1);
 
-                    // Если на игрока есть заметка (/note), показываем её сразу при входе
                     DatabaseManager.PlayerNote note = DatabaseManager.getNote(joinedNick);
                     if (note != null) {
                         info("§d[Заметка] §e" + note.nick() + "§7: §f" + note.text() + " §8(от " + note.author() + ")");
                     }
 
                     if (config.enabled && DatabaseManager.isAuthorized() && config.autoCheck53) {
-                        if (!isSystemOrStaffIssuer("", joinedNick) && !isIgnoredTestNick(joinedNick) && pending53SubnetCheck == null) {
+                        if (!isSystemOrStaffIssuer("", joinedNick) && !isIgnoredTestNick(joinedNick)
+                                && pending53SubnetCheck == null && pendingAccountIpCheck == null) {
                             pending53SubnetCheck = new Pending53SubnetCheck(joinedNick, now + 2400L);
                             enqueueCommand("iphist " + joinedNick);
                         }
@@ -954,7 +1332,6 @@ public class AutoModerClient implements ClientModInitializer {
                 }
             }
 
-            // 3. Ожидание 2-й строки причины для Авто-Дона
             if (pendingChatPunish != null) {
                 Matcher reasonM = DONATOR_REASON_PATTERN.matcher(raw);
                 if (reasonM.find()) {
@@ -971,14 +1348,12 @@ public class AutoModerClient implements ClientModInitializer {
                 }
             }
 
-            // 4. Перехват наказаний от донатеров в чате и листах
             if (config.enabled && DatabaseManager.isAuthorized() && config.autoPunishDonators) {
                 if (tryHandleIncomingChatOrListDonatorPunish(raw, now)) {
                     return;
                 }
             }
 
-            // 5. Анализ сообщений игроков в чате на нарушения
             Matcher chatM = CHAT_MSG_PATTERN.matcher(raw);
             if (chatM.find()) {
                 String sender = chatM.group(1).trim();
@@ -1108,6 +1483,10 @@ public class AutoModerClient implements ClientModInitializer {
         return null;
     }
 
+    // =========================================================================
+    // ПРОВЕРКА БУФЕРА ОБМЕНА (КОПИРОВАНИЕ НАКАЗАНИЙ И СООБЩЕНИЙ ИЗ ЧАТА)
+    // =========================================================================
+
     private void checkClipboard(MinecraftClient client, long now) {
         if (client.keyboard == null) return;
         String clip;
@@ -1122,14 +1501,17 @@ public class AutoModerClient implements ClientModInitializer {
         String clean = stripFormatting(clip).trim();
         if (clean.isEmpty()) return;
 
-        if (tryHandleIncomingChatOrListDonatorPunish(clean, now)) {
+        // 1. Сначала пробуем распознать скопированное наказание (как 1 строку, так и 2-строчное сообщение из чата / логов)
+        if (tryHandleCopiedPunishmentFromClipboard(clean, now)) {
             return;
         }
 
+        // 2. Сканирование IP для 5.3
         if (tryStart53FromScanText(clean)) {
             return;
         }
 
+        // 3. Обычные сообщения игроков в чате (6.1, 6.2, 6.3, 7.3, 7.4, 7.5, 7.7, 9.8, 5.1)
         String[] lines = clean.split("\\R");
         for (String line : lines) {
             String trimmed = line.trim();
@@ -1174,6 +1556,104 @@ public class AutoModerClient implements ClientModInitializer {
         }
     }
 
+    /**
+     * Специальный разбор скопированного наказания из чата (включая многострочные блоки,
+     * где "Игрок X забанен донатером Y" на 1-й строке, а "Причина: ..." на 2-й строке).
+     */
+    private boolean tryHandleCopiedPunishmentFromClipboard(String cleanClip, long now) {
+        // Объединяем переносы строк в пробелы, чтобы 2-строчное сообщение из чата парсилось как единое целое
+        String singleLine = cleanClip.replaceAll("\\R+", " ").replaceAll("\\s{2,}", " ").trim();
+        String lower = singleLine.toLowerCase(Locale.ROOT);
+
+        // Проверяем, похоже ли скопированное сообщение на наказание
+        boolean looksLikePunishment = lower.contains("забанен") || lower.contains("замучен")
+                || lower.contains("кикнут") || lower.contains("предупрежд")
+                || lower.contains("забанил") || lower.contains("замутил")
+                || lower.contains("кикнул") || lower.contains("предупредил");
+        if (!looksLikePunishment) {
+            return false;
+        }
+
+        String victimNick = null;
+        String issuerNick = null;
+        String role = null;
+        DonatorActionType actionType = null;
+
+        Matcher headerM = PUNISH_HEADER_PATTERN.matcher(singleLine);
+        if (headerM.find()) {
+            victimNick = headerM.group(1);
+            actionType = DonatorActionType.fromRussianVerb(headerM.group(2));
+            role = headerM.group(3);
+            issuerNick = headerM.group(4);
+        } else {
+            Matcher passiveM = LIST_PASSIVE_PATTERN.matcher(singleLine);
+            if (passiveM.find()) {
+                victimNick = passiveM.group(1);
+                actionType = DonatorActionType.fromRussianVerb(passiveM.group(2));
+                role = passiveM.group(3);
+                issuerNick = passiveM.group(4);
+            } else {
+                Matcher activeM = LIST_ACTIVE_PATTERN.matcher(singleLine);
+                if (activeM.find()) {
+                    role = activeM.group(1);
+                    issuerNick = activeM.group(2);
+                    actionType = DonatorActionType.fromRussianVerb(activeM.group(3));
+                    victimNick = activeM.group(4);
+                }
+            }
+        }
+
+        if (victimNick == null || issuerNick == null || actionType == null) {
+            return false;
+        }
+
+        if (isSystemOrStaffIssuer(role, issuerNick)) {
+            info("§7[Буфер-Дон] Игрок §e" + issuerNick + " §7является персоналом — пропуск.");
+            return true;
+        }
+        if (isIgnoredTestNick(victimNick)) {
+            return true;
+        }
+
+        // Извлекаем причину (поддерживает и 'текст', и без кавычек до конца строки / порта)
+        String reason = "";
+        Matcher quotedReasonM = Pattern.compile("(?:Причина|по\\s+причине)\\s*:?\\s*'([^']*)'", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(singleLine);
+        if (quotedReasonM.find()) {
+            reason = cleanReasonText(quotedReasonM.group(1));
+        } else {
+            Matcher unquotedReasonM = Pattern.compile("(?:Причина|по\\s+причине)\\s*:?\\s*(.+)$", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE).matcher(singleLine);
+            if (unquotedReasonM.find()) {
+                reason = cleanReasonText(unquotedReasonM.group(1));
+            }
+        }
+
+        String port = extractServerPort(singleLine);
+        String offenseDate = extractPunishDate(singleLine);
+        LocalDateTime offenseDateTime = extractPunishDateTime(singleLine);
+        boolean alreadyRevoked = lower.contains("[отменено]") || lower.contains("[истек]");
+
+        info("§b[Буфер-Дон] §7Проверяю наказание от §e" + issuerNick + " §7(" + actionType.name() + " → §e" + victimNick + "§7, причина: «§f" + (reason.isEmpty() ? "не указана" : reason) + "§7»)...");
+
+        // При ручном копировании из чата проверяем сразу, даже если недавно видели в чате
+        markAutoDonatorHandled(issuerNick, victimNick, now);
+        lastListOffenseDate = offenseDate;
+        lastListOffenseDateTime = offenseDateTime;
+        lastListAlreadyRevoked = alreadyRevoked;
+
+        boolean violationDetected = evaluateAndProcessDonatorPunishment(
+                issuerNick, victimNick, actionType, reason, port, offenseDate, offenseDateTime, alreadyRevoked, now, true
+        );
+
+        lastListOffenseDate = null;
+        lastListOffenseDateTime = null;
+        lastListAlreadyRevoked = false;
+
+        if (!violationDetected) {
+            info("§a[Буфер-Дон] §7Нарушений в причине наказания от §e" + issuerNick + " §7не обнаружено.");
+        }
+        return true;
+    }
+
     private void executeResolvedViolationPunishment(String realNick, String rule, String dur) {
         if (rule.equals("5.1")) {
             String cmd = "ban " + realNick + " " + dur + " 5.1 (признание)";
@@ -1203,7 +1683,7 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     // =========================================================================
-    // ПЕРЕХВАТ И ПРОВЕРКА НАКАЗАНИЙ ОТ ДОНАТЕРОВ (АВТО-ДОН)
+    // ПЕРЕХВАТ И ПРОВЕРКА НАКАЗАНИЙ ОТ ДОНАТЕРОВ (АВТО-ДОН + БУФЕР)
     // =========================================================================
 
     private boolean tryHandleIncomingChatOrListDonatorPunish(String raw, long now) {
@@ -1322,7 +1802,6 @@ public class AutoModerClient implements ClientModInitializer {
             String targetPort,
             long now
     ) {
-        String reason = cleanReasonText(rawReason);
         String resolvedDate = (lastListOffenseDate != null && !lastListOffenseDate.isEmpty())
                 ? lastListOffenseDate
                 : LocalDate.now().format(SERVER_DATE_FMT);
@@ -1331,10 +1810,35 @@ public class AutoModerClient implements ClientModInitializer {
                 : LocalDateTime.now();
         boolean alreadyRevoked = lastListAlreadyRevoked;
 
+        evaluateAndProcessDonatorPunishment(
+                donatorNick, victimNick, actionType, rawReason, targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now, false
+        );
+    }
+
+    /**
+     * Общая логика проверки причины наказания (и для авто-перехвата чата, и для копирования в буфер).
+     * @return true, если запущена проверка/наказание по нарушению; false, если причина корректна.
+     */
+    private boolean evaluateAndProcessDonatorPunishment(
+            String donatorNick,
+            String victimNick,
+            DonatorActionType actionType,
+            String rawReason,
+            String targetPort,
+            String resolvedDate,
+            LocalDateTime resolvedDateTime,
+            boolean alreadyRevoked,
+            long now,
+            boolean fromClipboard
+    ) {
+        String reason = cleanReasonText(rawReason);
+        String prefix = fromClipboard ? "§b[Буфер-Дон]" : "§e[Авто-Дон]";
+
+        // 1. Проверка выдачи 5.12 / 5.13 / 5.14 / 5.15 через /shist жертвы
         Matcher rule512M = DONATOR_PUNISH_RULE_PATTERN.matcher(reason);
         if (rule512M.find()) {
             String issuedCode = rule512M.group();
-            if (pendingShistVerify != null) return;
+            if (pendingShistVerify != null) return true;
 
             pendingShistVerify = new PendingShistVerify(
                     donatorNick,
@@ -1347,58 +1851,65 @@ public class AutoModerClient implements ClientModInitializer {
                     alreadyRevoked,
                     now + 2600L
             );
-            info("§e[Авто-Дон] §7Выдано §e" + issuedCode + " §7от §e" + donatorNick + " §7игроку §e" + victimNick + " §7→ проверяю §b/shist " + victimNick + "§7...");
+            info(prefix + " §7Выдано §e" + issuedCode + " §7от §e" + donatorNick + " §7игроку §e" + victimNick + " §7→ проверяю §b/shist " + victimNick + "§7...");
             enqueueCommand("shist " + victimNick);
-            return;
+            return true;
         }
 
+        // 2. Проверка 5.8 (бан без предварительного /warn или /kick в /hist)
         if (actionType == DonatorActionType.BAN && containsRuleNumber(reason, "5.8")) {
-            if (pendingSpecialCheck != null) return;
+            if (pendingSpecialCheck != null) return true;
             pendingSpecialCheck = new PendingSpecialDonatorCheck(
                     SpecialCheckType.CHECK_58_HIST_WARN_KICK,
                     donatorNick, victimNick, actionType, reason, targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now + 2400L
             );
             enqueueCommand("hist " + victimNick);
-            return;
+            return true;
         }
 
+        // 3. Проверка 5.9 (запрещённые порты surv-1, surv-4, surv-5, surv-7)
         if (actionType == DonatorActionType.BAN && containsRuleNumber(reason, "5.9")) {
             if (targetPort != null && !targetPort.isEmpty()) {
                 if (FORBIDDEN_59_PORTS.contains(targetPort.toLowerCase(Locale.ROOT))) {
                     startDonatorHistVerification(donatorNick, victimNick, actionType, null, "бан по 5.9 на запрещённом порту #" + targetPort, targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now);
+                    return true;
                 }
-                return;
+                return false;
             }
-            if (pendingSpecialCheck != null) return;
+            if (pendingSpecialCheck != null) return true;
             pendingSpecialCheck = new PendingSpecialDonatorCheck(
                     SpecialCheckType.CHECK_59_BANLIST_PORT,
                     donatorNick, victimNick, actionType, reason, targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now + 2400L
             );
             enqueueCommand("banlist");
-            return;
+            return true;
         }
 
+        // 4. Проверка 5.10 (траперство / Creative+)
         String lowerReason = reason.toLowerCase(Locale.ROOT);
         if (actionType == DonatorActionType.BAN && (containsRuleNumber(reason, "5.10") || lowerReason.contains("трапер") || lowerReason.contains("трапк"))) {
-            if (pendingSpecialCheck != null) return;
+            if (pendingSpecialCheck != null) return true;
             pendingSpecialCheck = new PendingSpecialDonatorCheck(
                     SpecialCheckType.CHECK_510_DONINFO_RANK,
                     donatorNick, victimNick, actionType, reason, targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now + 2400L
             );
             enqueueCommand("doninfo " + victimNick);
-            return;
+            return true;
         }
 
+        // 5. Причина не указана
         if (reason.isEmpty() || reason.equalsIgnoreCase("Причина не указана!")) {
             startDonatorHistVerification(donatorNick, victimNick, actionType, null, "причина не указана", targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now);
-            return;
+            return true;
         }
 
+        // 6. В причине оскорбления/маты/упоминание родных/пиар
         if (hasRuleViolationTextOnly(reason)) {
             startDonatorHistVerification(donatorNick, victimNick, actionType, null, "нарушение в причине: «" + reason + "»", targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now);
-            return;
+            return true;
         }
 
+        // 7. Проверка пунктов правил (1.0–5.0, запрещённые для бан/мут/кик/варн)
         Matcher rm = RULE_NUMBER_EXTRACT.matcher(reason);
         boolean hasRuleNumber = false;
         while (rm.find()) {
@@ -1406,13 +1917,17 @@ public class AutoModerClient implements ClientModInitializer {
             String code = rm.group(1);
             if (actionType.isRuleForbidden(code)) {
                 startDonatorHistVerification(donatorNick, victimNick, actionType, null, "неверный тип наказания для " + code, targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now);
-                return;
+                return true;
             }
         }
 
+        // 8. Произвольный некорректный текст вместо пункта правил или разрешённых слов
         if (!hasRuleNumber && !VALID_WORD_REASONS.matcher(reason).matches()) {
             startDonatorHistVerification(donatorNick, victimNick, actionType, null, "некорректная причина: «" + reason + "»", targetPort, resolvedDate, resolvedDateTime, alreadyRevoked, now);
+            return true;
         }
+
+        return false;
     }
 
     private boolean handleShistVerifyChatLine(String raw, long now) {
@@ -1451,7 +1966,6 @@ public class AutoModerClient implements ClientModInitializer {
                 return true;
             }
 
-            // Сверка даты и времени: принимаем либо ту же дату (offenseDate), либо разницу по времени не более 4 часов (240 мин)
             LocalDateTime entryDt = extractPunishDateTime(raw);
             Matcher dateM = PUNISH_DATE_PATTERN.matcher(raw);
             String entryDate = dateM.find() ? dateM.group(1) : null;
@@ -2006,10 +2520,18 @@ public class AutoModerClient implements ClientModInitializer {
         return Math.toDegrees(Math.acos(dot));
     }
 
+    // =========================================================================
+    // HUD-РЕНДЕР: ВИДЖЕТ АКТИВНЫХ МОДУЛЕЙ + ТАЙМЕР /WW + ЧИТ-РАДАР
+    // =========================================================================
+
     private void registerHudRenderer() {
         HudRenderCallback.EVENT.register((ctx, tickCounter) -> {
             MinecraftClient client = MinecraftClient.getInstance();
             if (client.world == null || client.player == null || client.options.hudHidden) return;
+
+            if (config.enabled && config.showModuleHud && DatabaseManager.isAuthorized()) {
+                renderActiveModulesHud(ctx, client);
+            }
 
             if (activeCheatCheck != null) {
                 renderCheatCheckTimerHud(ctx, client);
@@ -2019,6 +2541,50 @@ public class AutoModerClient implements ClientModInitializer {
                 renderCheatRadarPlates(ctx, client);
             }
         });
+    }
+
+    private void renderActiveModulesHud(DrawContext ctx, MinecraftClient client) {
+        List<String> lines = new ArrayList<>();
+        lines.add("§b§lAutoModer §a[ON]");
+
+        if (config.autoPunishDonators) {
+            lines.add("§7• §fАвто-Дон §aВКЛ");
+        }
+        if (config.autoCheck53) {
+            lines.add("§7• §fАвто 5.3 (/24) §aВКЛ");
+        }
+        if (config.cheatRadarEnabled) {
+            lines.add("§7• §fЧит-радар §aВКЛ");
+        }
+        if (pendingAccountIpCheck != null) {
+            lines.add("§7• §eIP-Check: §f" + pendingAccountIpCheck.targetNick + " (" + pendingAccountIpCheck.currentPage + "/" + pendingAccountIpCheck.totalPages + ")");
+        }
+        if (activeCheatCheck != null) {
+            lines.add("§7• §cПроверка 5.1: §f" + activeCheatCheck.targetNick);
+        }
+
+        int maxW = 0;
+        for (String line : lines) {
+            int w = client.textRenderer.getWidth(line);
+            if (w > maxW) maxW = w;
+        }
+
+        int x = 8;
+        int y = 8;
+        int boxW = maxW + 14;
+        int boxH = lines.size() * 11 + 8;
+
+        ctx.fill(x, y, x + boxW, y + boxH, 0x880B0F17);
+        ctx.fill(x, y, x + 2, y + boxH, 0xFF38BDF8);
+        ctx.fill(x, y, x + boxW, y + 1, 0x551E293B);
+        ctx.fill(x, y + boxH - 1, x + boxW, y + boxH, 0x551E293B);
+        ctx.fill(x + boxW - 1, y, x + boxW, y + boxH, 0x551E293B);
+
+        int ty = y + 5;
+        for (String line : lines) {
+            ctx.drawText(client.textRenderer, line, x + 7, ty, 0xFFFFFFFF, true);
+            ty += 11;
+        }
     }
 
     private void renderCheatCheckTimerHud(DrawContext ctx, MinecraftClient client) {
@@ -2037,7 +2603,7 @@ public class AutoModerClient implements ClientModInitializer {
         String timerStr = String.format("%02d:%02d", mins, secs);
 
         int borderCol = (chk.targetLeftServer || chk.timerExpired) ? 0xFFEF4444 : (remSec <= 60L ? 0xFFF59E0B : 0xFF3B82F6);
-        ctx.fill(x, y, x + boxW, y + boxH, 0xCC0F172A);
+        ctx.fill(x, y, x + boxW, y + boxH, 0xB80F172A);
         ctx.fill(x, y, x + boxW, y + 1, borderCol);
         ctx.fill(x, y + boxH - 1, x + boxW, y + boxH, borderCol);
         ctx.fill(x, y, x + 1, y + boxH, borderCol);
@@ -2371,10 +2937,12 @@ public class AutoModerClient implements ClientModInitializer {
         public boolean autoCheck53 = true;
         public boolean autoPunishDonators = false;
         public boolean cheatRadarEnabled = false;
+        public boolean showModuleHud = true;
         public boolean waitForReason = true;
         public int waitSeconds = 2;
         public String myNick = "";
         public String discordNick = "yostaaa";
+        public String twoIpToken = "";
 
         public String statsDayKey = "";
         public String statsWeekKey = "";
