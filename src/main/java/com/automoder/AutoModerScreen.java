@@ -196,13 +196,11 @@ public class AutoModerScreen extends Screen {
             }
         }).bounds(x + w - 74, y + 14, 74, 20).build());
 
-        // Кнопка остановки активного /ipcheck
         this.addRenderableWidget(Button.builder(Component.literal("§eОстановить /ipcheck"), btn -> {
             AutoModerClient.stopAccountIpCheck();
             this.rebuildWidgets();
         }).bounds(x, y + 40, 140, 20).build());
 
-        // Управление активной проверкой 5.1
         if (AutoModerClient.activeCheatCheck != null) {
             this.banReason51Box = new EditBox(this.font, x, y + 92, w - 190, 20, Component.literal("Причина бана 5.1 (напр. отказ / читы)"));
             this.banReason51Box.setMaxLength(60);
