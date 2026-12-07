@@ -497,7 +497,7 @@ public class AutoModerScreen extends Screen {
         ry += 14;
         ctx.drawText(this.textRenderer, "§6Мут (5.13, 2h): §f5.1–5.10, 5.12–5.16, 5.18–5.19, 6.2–6.4, 7.4–10.0", x + 8, ry, 0xFFE2E8F0, false);
         ry += 14;
-        ctx.drawText(this.textRenderer, "§bКик / Варн (5.14 / 5.15, 1h): §f5.1–5.7, 5.9–5.10, 5.12–5.19, 6.1–10.0", x + 8, ry, 0xFFE2E8F0, false);
+        ctx.drawText(this.textRenderer, "§bКик / Варн (5.14, 1h / 5.15, 30m): §f5.1–5.7, 5.9–5.10, 5.12–5.19, 6.1–10.0", x + 8, ry, 0xFFE2E8F0, false);
         ry += 18;
         ctx.drawText(this.textRenderer, "§aКоманды: §f/ipcheck, /note, /delnote, /notes, /qq, /ww, /wwban", x + 8, ry, 0xFF94A3B8, false);
     }
