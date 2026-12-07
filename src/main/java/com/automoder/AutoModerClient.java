@@ -220,14 +220,14 @@ public class AutoModerClient implements ClientModInitializer {
         KeyBinding.Category category = KeyBinding.Category.create(
             Identifier.of("automoder", "general")
         );
-
+        
         toggleKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
             "key.automoder.toggle",
             InputUtil.Type.KEYSYM,
             GLFW.GLFW_KEY_F8,
             category
         ));
-
+        
         menuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
             "key.automoder.menu",
             InputUtil.Type.KEYSYM,
