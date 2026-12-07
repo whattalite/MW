@@ -4,32 +4,31 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.command.v2.ClientCommandManager;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback;
-import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.HudElementRegistry;
-import net.fabricmc.fabric.api.client.rendering.v1.VanillaHudElements;
+import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.client.Camera;
-import net.minecraft.client.KeyMapping;
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.multiplayer.PlayerInfo;
-import net.minecraft.client.renderer.GameRenderer;
-import net.minecraft.network.chat.ClickEvent;
-import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.MutableComponent;
-import net.minecraft.network.chat.Style;
-import net.minecraft.resources.ResourceLocation;
-import net.minecraft.util.Mth;
-import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.Items;
-import net.minecraft.world.phys.Vec3;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.network.PlayerListEntry;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.render.Camera;
+import net.minecraft.client.render.GameRenderer;
+import net.minecraft.client.util.InputUtil;
+import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.item.Items;
+import net.minecraft.text.ClickEvent;
+import net.minecraft.text.MutableText;
+import net.minecraft.text.Style;
+import net.minecraft.text.Text;
+import net.minecraft.util.Identifier;
+import net.minecraft.util.math.MathHelper;
+import net.minecraft.util.math.Vec3d;
 import org.lwjgl.glfw.GLFW;
 
 import java.lang.reflect.Constructor;
@@ -98,8 +97,8 @@ public class AutoModerClient implements ClientModInitializer {
     public static final List<ActionLogEntry> actionLogs = Collections.synchronizedList(new ArrayList<>());
     public static final List<ChatViolationEntry> chatViolationLogs = Collections.synchronizedList(new ArrayList<>());
 
-    private static KeyMapping toggleModKey;
-    private static KeyMapping openMenuKey;
+    private static KeyBinding toggleModKey;
+    private static KeyBinding openMenuKey;
 
     private static final Queue<String> commandQueue = new ArrayDeque<>();
     private static final Queue<String> plainChatQueue = new ArrayDeque<>();
@@ -590,13 +589,13 @@ public class AutoModerClient implements ClientModInitializer {
 
     // --- Чит-радар (без Speed) ---
     private static class RadarTrack {
-        Vec3 lastPos;
+        Vec3d lastPos;
         float lastYaw;
         double jumpPeakY;
         boolean wasOnGround = true;
         int usingTicks = 0;
         long lastHurtMs = 0L;
-        Vec3 hurtPos = null;
+        Vec3d hurtPos = null;
         long offhandEmptyMs = 0L;
         boolean hadTotem = false;
         long lastDecayMs = System.currentTimeMillis();
@@ -618,20 +617,20 @@ public class AutoModerClient implements ClientModInitializer {
         ensureStatsPeriodCurrent();
         DatabaseManager.verifySavedNickAsync();
 
-        KeyMapping.Category modCategory = KeyMapping.Category.register(
-                ResourceLocation.fromNamespaceAndPath(MOD_ID, "general")
+        KeyBinding.Category modCategory = KeyBinding.Category.create(
+                Identifier.of(MOD_ID, "general")
         );
 
-        toggleModKey = KeyBindingHelper.registerKeyMapping(new KeyMapping(
+        toggleModKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.automoder.toggle",
-                InputConstants.Type.KEYSYM,
+                InputUtil.Type.KEYSYM,
                 GLFW.GLFW_KEY_F8,
                 modCategory
         ));
 
-        openMenuKey = KeyBindingHelper.registerKeyMapping(new KeyMapping(
+        openMenuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.automoder.menu",
-                InputConstants.Type.KEYSYM,
+                InputUtil.Type.KEYSYM,
                 GLFW.GLFW_KEY_LEFT_ALT,
                 modCategory
         ));
@@ -644,19 +643,19 @@ public class AutoModerClient implements ClientModInitializer {
 
     private void registerCommands() {
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) -> {
-            dispatcher.register(ClientCommands.literal("automoder")
+            dispatcher.register(ClientCommandManager.literal("automoder")
                     .executes(ctx -> {
-                        Minecraft.getInstance().execute(() ->
-                                Minecraft.getInstance().setScreen(new AutoModerScreen()));
+                        MinecraftClient.getInstance().execute(() ->
+                                MinecraftClient.getInstance().setScreen(new AutoModerScreen()));
                         return 1;
                     })
-                    .then(ClientCommands.literal("reg")
-                            .then(ClientCommands.argument("nick", word())
+                    .then(ClientCommandManager.literal("reg")
+                            .then(ClientCommandManager.argument("nick", word())
                                     .executes(ctx -> {
                                         String nick = getString(ctx, "nick").trim();
                                         info("§7Проверка и привязка ника §e" + nick + " §7в базе данных...");
                                         DatabaseManager.registerNickAsync(nick).thenAccept(state ->
-                                                Minecraft.getInstance().execute(() -> {
+                                                MinecraftClient.getInstance().execute(() -> {
                                                     if (state == DatabaseManager.AuthState.AUTHORIZED) {
                                                         info("§aНик §e" + nick + " §aуспешно привязан!");
                                                     } else {
@@ -665,31 +664,31 @@ public class AutoModerClient implements ClientModInitializer {
                                                 }));
                                         return 1;
                                     })))
-                    .then(ClientCommands.literal("sync")
+                    .then(ClientCommandManager.literal("sync")
                             .executes(ctx -> {
                                 DatabaseManager.syncAllAsync().thenRun(() ->
-                                        Minecraft.getInstance().execute(() ->
+                                        MinecraftClient.getInstance().execute(() ->
                                                 info("§aБаза обновлена! Хелперов: §e" + DatabaseManager.getHelpersSnapshot().size()
                                                         + "§a, заметок: §e" + DatabaseManager.getAllNotesSnapshot().size())));
                                 return 1;
                             }))
-                    .then(ClientCommands.literal("note")
-                            .then(ClientCommands.argument("nick", word())
-                                    .then(ClientCommands.argument("text", greedyString())
+                    .then(ClientCommandManager.literal("note")
+                            .then(ClientCommandManager.argument("nick", word())
+                                    .then(ClientCommandManager.argument("text", greedyString())
                                             .executes(ctx -> {
                                                 saveNoteFromCommand(getString(ctx, "nick"), getString(ctx, "text"));
                                                 return 1;
                                             }))))
-                    .then(ClientCommands.literal("delnote")
-                            .then(ClientCommands.argument("nick", word())
+                    .then(ClientCommandManager.literal("delnote")
+                            .then(ClientCommandManager.argument("nick", word())
                                     .executes(ctx -> {
                                         deleteNoteFromCommand(getString(ctx, "nick"));
                                         return 1;
                                     })))
-                    .then(ClientCommands.literal("admin")
-                            .then(ClientCommands.argument("key", word())
-                                    .then(ClientCommands.literal("addhelper")
-                                            .then(ClientCommands.argument("nick", word())
+                    .then(ClientCommandManager.literal("admin")
+                            .then(ClientCommandManager.argument("key", word())
+                                    .then(ClientCommandManager.literal("addhelper")
+                                            .then(ClientCommandManager.argument("nick", word())
                                                     .executes(ctx -> {
                                                         if (!DatabaseManager.checkAdminKey(getString(ctx, "key"))) {
                                                             info("§cНеверный админ-ключ.");
@@ -700,8 +699,8 @@ public class AutoModerClient implements ClientModInitializer {
                                                         info("§aИгрок §e" + target + " §aдобавлен в хелперы.");
                                                         return 1;
                                                     })))
-                                    .then(ClientCommands.literal("delhelper")
-                                            .then(ClientCommands.argument("nick", word())
+                                    .then(ClientCommandManager.literal("delhelper")
+                                            .then(ClientCommandManager.argument("nick", word())
                                                     .executes(ctx -> {
                                                         if (!DatabaseManager.checkAdminKey(getString(ctx, "key"))) {
                                                             info("§cНеверный админ-ключ.");
@@ -712,8 +711,8 @@ public class AutoModerClient implements ClientModInitializer {
                                                         info("§eИгрок §c" + target + " §eудалён из хелперов.");
                                                         return 1;
                                                     })))
-                                    .then(ClientCommands.literal("unlock")
-                                            .then(ClientCommands.argument("nick", word())
+                                    .then(ClientCommandManager.literal("unlock")
+                                            .then(ClientCommandManager.argument("nick", word())
                                                     .executes(ctx -> {
                                                         if (!DatabaseManager.checkAdminKey(getString(ctx, "key"))) {
                                                             info("§cНеверный админ-ключ.");
@@ -726,13 +725,13 @@ public class AutoModerClient implements ClientModInitializer {
                                                     })))))
             );
 
-            dispatcher.register(ClientCommands.literal("ipcheck")
-                    .then(ClientCommands.literal("stop")
+            dispatcher.register(ClientCommandManager.literal("ipcheck")
+                    .then(ClientCommandManager.literal("stop")
                             .executes(ctx -> {
                                 stopAccountIpCheck();
                                 return 1;
                             }))
-                    .then(ClientCommands.argument("target", word())
+                    .then(ClientCommandManager.argument("target", word())
                             .executes(ctx -> {
                                 String arg = getString(ctx, "target").trim();
                                 if (arg.equalsIgnoreCase("stop") || arg.equalsIgnoreCase("отмена")) {
@@ -743,8 +742,8 @@ public class AutoModerClient implements ClientModInitializer {
                                 return 1;
                             })));
 
-            dispatcher.register(ClientCommands.literal("note")
-                    .then(ClientCommands.argument("nick", word())
+            dispatcher.register(ClientCommandManager.literal("note")
+                    .then(ClientCommandManager.argument("nick", word())
                             .executes(ctx -> {
                                 String target = getString(ctx, "nick").trim();
                                 DatabaseManager.PlayerNote note = DatabaseManager.getNote(target);
@@ -755,20 +754,20 @@ public class AutoModerClient implements ClientModInitializer {
                                 }
                                 return 1;
                             })
-                            .then(ClientCommands.argument("text", greedyString())
+                            .then(ClientCommandManager.argument("text", greedyString())
                                     .executes(ctx -> {
                                         saveNoteFromCommand(getString(ctx, "nick"), getString(ctx, "text"));
                                         return 1;
                                     }))));
 
-            dispatcher.register(ClientCommands.literal("delnote")
-                    .then(ClientCommands.argument("nick", word())
+            dispatcher.register(ClientCommandManager.literal("delnote")
+                    .then(ClientCommandManager.argument("nick", word())
                             .executes(ctx -> {
                                 deleteNoteFromCommand(getString(ctx, "nick"));
                                 return 1;
                             })));
 
-            dispatcher.register(ClientCommands.literal("notes")
+            dispatcher.register(ClientCommandManager.literal("notes")
                     .executes(ctx -> {
                         Collection<DatabaseManager.PlayerNote> notes = DatabaseManager.getAllNotesSnapshot();
                         if (notes.isEmpty()) {
@@ -782,7 +781,7 @@ public class AutoModerClient implements ClientModInitializer {
                         return 1;
                     }));
 
-            dispatcher.register(ClientCommands.literal("qq")
+            dispatcher.register(ClientCommandManager.literal("qq")
                     .executes(ctx -> {
                         List<ChatViolationEntry> snapshot;
                         synchronized (chatViolationLogs) {
@@ -803,16 +802,16 @@ public class AutoModerClient implements ClientModInitializer {
                         return 1;
                     }));
 
-            dispatcher.register(ClientCommands.literal("ww")
-                    .then(ClientCommands.argument("nick", word())
+            dispatcher.register(ClientCommandManager.literal("ww")
+                    .then(ClientCommandManager.argument("nick", word())
                             .executes(ctx -> {
                                 startCheatCheck(getString(ctx, "nick").trim());
                                 return 1;
                             })));
 
-            dispatcher.register(ClientCommands.literal("wwban")
-                    .then(ClientCommands.argument("nick", word())
-                            .then(ClientCommands.argument("reason", greedyString())
+            dispatcher.register(ClientCommandManager.literal("wwban")
+                    .then(ClientCommandManager.argument("nick", word())
+                            .then(ClientCommandManager.argument("reason", greedyString())
                                     .executes(ctx -> {
                                         String nick = getString(ctx, "nick").trim();
                                         String reason = getString(ctx, "reason").trim();
@@ -971,7 +970,7 @@ public class AutoModerClient implements ClientModInitializer {
                     }
                 }
 
-                Minecraft.getInstance().execute(() -> {
+                MinecraftClient.getInstance().execute(() -> {
                     PendingAccountIpCheck active = pendingAccountIpCheck;
                     if (active == null || active != chk) return;
                     active.checkingGeoInProgress = false;
@@ -1168,7 +1167,7 @@ public class AutoModerClient implements ClientModInitializer {
         String cleanText = text.trim();
         String author = (config.myNick != null && !config.myNick.isBlank()) ? config.myNick : "Staff";
         DatabaseManager.saveSharedNoteAsync(cleanTarget, cleanText, author).thenAccept(ok ->
-                Minecraft.getInstance().execute(() -> {
+                MinecraftClient.getInstance().execute(() -> {
                     if (ok) {
                         info("§a[Заметка] §7Сохранено для §e" + cleanTarget + "§7: §f" + cleanText);
                     } else {
@@ -1181,7 +1180,7 @@ public class AutoModerClient implements ClientModInitializer {
         if (target == null || target.isBlank()) return;
         String cleanTarget = target.trim();
         DatabaseManager.deleteSharedNoteAsync(cleanTarget).thenAccept(ok ->
-                Minecraft.getInstance().execute(() -> {
+                MinecraftClient.getInstance().execute(() -> {
                     if (ok) {
                         info("§e[Заметка] §7Заметка для §e" + cleanTarget + " §7удалена.");
                     } else {
@@ -1245,7 +1244,7 @@ public class AutoModerClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             long now = System.currentTimeMillis();
 
-            if (client.player != null && client.level != null) {
+            if (client.player != null && client.world != null) {
                 if (lastPlaytimeTickMs > 0L) {
                     long delta = now - lastPlaytimeTickMs;
                     if (delta > 0L && delta < 5000L) {
@@ -1259,7 +1258,7 @@ public class AutoModerClient implements ClientModInitializer {
                 lastPlaytimeTickMs = 0L;
             }
 
-            while (toggleModKey.consumeClick()) {
+            while (toggleModKey.wasPressed()) {
                 if (!DatabaseManager.isAuthorized()) {
                     info("§cСначала привяжите ник: §e/automoder reg <ник>");
                 } else {
@@ -1269,23 +1268,23 @@ public class AutoModerClient implements ClientModInitializer {
                 }
             }
 
-            while (openMenuKey.consumeClick()) {
-                if (client.screen == null) {
+            while (openMenuKey.wasPressed()) {
+                if (client.currentScreen == null) {
                     client.setScreen(new AutoModerScreen());
                 }
             }
 
-            if (client.getConnection() != null && (now - lastCommandSentMs) >= 650L) {
+            if (client.getNetworkHandler() != null && (now - lastCommandSentMs) >= 650L) {
                 if (!commandQueue.isEmpty()) {
                     String cmd = commandQueue.poll();
                     if (cmd != null && !cmd.isBlank()) {
-                        client.getConnection().sendCommand(cmd.startsWith("/") ? cmd.substring(1) : cmd);
+                        client.getNetworkHandler().sendChatCommand(cmd.startsWith("/") ? cmd.substring(1) : cmd);
                         lastCommandSentMs = now;
                     }
                 } else if (!plainChatQueue.isEmpty()) {
                     String chatMsg = plainChatQueue.poll();
                     if (chatMsg != null && !chatMsg.isBlank()) {
-                        client.getConnection().sendChat(chatMsg);
+                        client.getNetworkHandler().sendChatMessage(chatMsg);
                         lastCommandSentMs = now;
                     }
                 }
@@ -1364,7 +1363,7 @@ public class AutoModerClient implements ClientModInitializer {
 
             checkClipboard(client, now);
 
-            if (config.cheatRadarEnabled && client.level != null && client.player != null) {
+            if (config.cheatRadarEnabled && client.world != null && client.player != null) {
                 tickCheatRadar(client, now);
             }
         });
@@ -1467,8 +1466,8 @@ public class AutoModerClient implements ClientModInitializer {
 
     private static void sendClickableBanPrompt(String prefixMsg, String targetNick, String reason) {
         String cmd = "/wwban " + targetNick + " " + reason;
-        MutableComponent base = Component.literal("§8[§6AutoModer§8] §r" + prefixMsg);
-        MutableComponent btn = Component.literal("§c§l[ЗАБАНИТЬ ПО 5.1]");
+        MutableText base = Text.literal("§8[§6AutoModer§8] §r" + prefixMsg);
+        MutableText btn = Text.literal("§c§l[ЗАБАНИТЬ ПО 5.1]");
 
         try {
             ClickEvent clickEvent = createRunCommandClickEvent(cmd);
@@ -1478,7 +1477,7 @@ public class AutoModerClient implements ClientModInitializer {
         } catch (Exception ignored) {
         }
 
-        base.append(btn).append(Component.literal(" §8(" + cmd + ")"));
+        base.append(btn).append(Text.literal(" §8(" + cmd + ")"));
         sendClientChatComponent(base);
     }
 
@@ -1585,11 +1584,11 @@ public class AutoModerClient implements ClientModInitializer {
     // ПРОВЕРКА БУФЕРА ОБМЕНА (КОПИРОВАНИЕ ИЗ ЧАТА И ЛИСТОВ НАКАЗАНИЙ)
     // =========================================================================
 
-    private void checkClipboard(Minecraft client, long now) {
-        if (client.keyboardHandler == null) return;
+    private void checkClipboard(MinecraftClient client, long now) {
+        if (client.keyboard == null) return;
         String clip;
         try {
-            clip = client.keyboardHandler.getClipboard();
+            clip = client.keyboard.getClipboard();
         } catch (Exception e) {
             return;
         }
@@ -2413,12 +2412,12 @@ public class AutoModerClient implements ClientModInitializer {
         return true;
     }
 
-    private static String getFormattedMessageText(Component message) {
+    private static String getFormattedMessageText(Text message) {
         StringBuilder sb = new StringBuilder();
         message.visit((style, text) -> {
             if (text != null && !text.isEmpty()) {
                 if (style.getColor() != null) {
-                    sb.append(String.format("§#%06x", style.getColor().getValue()));
+                    sb.append(String.format("§#%06x", style.getColor().getRgb()));
                 }
                 sb.append(text);
             }
@@ -2589,23 +2588,23 @@ public class AutoModerClient implements ClientModInitializer {
     // ЧИТ-РАДАР (БЕЗ SPEED, С ТОЧНОЙ ПРИВЯЗКОЙ К ГОЛОВЕ ИГРОКА)
     // =========================================================================
 
-    private void tickCheatRadar(Minecraft client, long now) {
+    private void tickCheatRadar(MinecraftClient client, long now) {
         Set<UUID> seenUuids = new HashSet<>();
 
-        for (Player target : client.level.players()) {
+        for (PlayerEntity target : client.world.getPlayers()) {
             if (target == client.player || target.isSpectator()) continue;
             if (!isRealPlayerInTab(client, target)) continue;
             if (target.isCreative() || target.getAbilities().flying) continue;
 
-            double distSq = target.distanceToSqr(client.player);
+            double distSq = target.squaredDistanceTo(client.player);
             if (distSq > 36.0 * 36.0) continue;
 
-            UUID uuid = target.getUUID();
+            UUID uuid = target.getUuid();
             seenUuids.add(uuid);
 
             RadarTrack track = radarTracks.computeIfAbsent(uuid, k -> new RadarTrack());
-            Vec3 curPos = new Vec3(target.getX(), target.getY(), target.getZ());
-            float curYaw = target.getYRot();
+            Vec3d curPos = new Vec3d(target.getX(), target.getY(), target.getZ());
+            float curYaw = target.getYaw();
 
             if (now - track.lastDecayMs >= 1000L) {
                 long sec = (now - track.lastDecayMs) / 1000L;
@@ -2618,18 +2617,18 @@ public class AutoModerClient implements ClientModInitializer {
                 double dz = curPos.z - track.lastPos.z;
                 double horizMove = Math.hypot(dx, dz);
                 double dy = curPos.y - track.lastPos.y;
-                float yawDelta = Math.abs(Mth.wrapDegrees(curYaw - track.lastYaw));
+                float yawDelta = Math.abs(MathHelper.wrapDegrees(curYaw - track.lastYaw));
 
                 if (target.isUsingItem()) {
                     track.usingTicks++;
-                    if (track.usingTicks > 4 && target.onGround() && horizMove > 0.235 && horizMove < 1.2) {
+                    if (track.usingTicks > 4 && target.isOnGround() && horizMove > 0.235 && horizMove < 1.2) {
                         addRadarScore(track, "NoSlow", 8.0);
                     }
                 } else {
                     track.usingTicks = 0;
                 }
 
-                if (target.onGround()) {
+                if (target.isOnGround()) {
                     track.wasOnGround = true;
                     track.jumpPeakY = curPos.y;
                 } else {
@@ -2645,7 +2644,7 @@ public class AutoModerClient implements ClientModInitializer {
                     track.lastHurtMs = now;
                     track.hurtPos = curPos;
                 } else if (track.lastHurtMs > 0L && (now - track.lastHurtMs) >= 120L) {
-                    if (track.hurtPos != null && target.onGround()) {
+                    if (track.hurtPos != null && target.isOnGround()) {
                         double kbMove = Math.hypot(curPos.x - track.hurtPos.x, curPos.z - track.hurtPos.z);
                         if (kbMove < 0.045) {
                             addRadarScore(track, "AKB", 16.0);
@@ -2654,7 +2653,7 @@ public class AutoModerClient implements ClientModInitializer {
                     track.lastHurtMs = 0L;
                 }
 
-                boolean hasTotemNow = target.getOffhandItem().is(Items.TOTEM_OF_UNDYING);
+                boolean hasTotemNow = target.getOffHandStack().isOf(Items.TOTEM_OF_UNDYING);
                 if (track.hadTotem && !hasTotemNow) {
                     track.offhandEmptyMs = now;
                 } else if (!track.hadTotem && hasTotemNow && track.offhandEmptyMs > 0L) {
@@ -2667,20 +2666,20 @@ public class AutoModerClient implements ClientModInitializer {
                 track.hadTotem = hasTotemNow;
 
                 if (isEntitySwinging(target) && getEntitySwingTime(target) == 1) {
-                    if (target.getXRot() > 68.0f && horizMove > 0.21 && !target.isShiftKeyDown()) {
+                    if (target.getPitch() > 68.0f && horizMove > 0.21 && !target.isSneaking()) {
                         addRadarScore(track, "Scaffold", 14.0);
                     }
 
-                    if (!target.onGround() && dy < -0.02) {
+                    if (!target.isOnGround() && dy < -0.02) {
                         double jumpHeight = track.jumpPeakY - curPos.y;
                         if (jumpHeight >= 0.02 && jumpHeight <= 0.28) {
                             addRadarScore(track, "Crit", 14.0);
                         }
                     }
 
-                    Player nearestVictim = null;
+                    PlayerEntity nearestVictim = null;
                     double nearestDist = 6.0;
-                    for (Player other : client.level.players()) {
+                    for (PlayerEntity other : client.world.getPlayers()) {
                         if (other == target || other.isSpectator()) continue;
                         double d = target.distanceTo(other);
                         if (d < nearestDist) {
@@ -2752,14 +2751,14 @@ public class AutoModerClient implements ClientModInitializer {
         track.scores.put(name, Math.min(99.0, cur + delta));
     }
 
-    private double getLookAngleToTarget(Player attacker, Player victim) {
-        Vec3 look = attacker.getViewVector(1.0f).normalize();
-        Vec3 toTarget = new Vec3(
+    private double getLookAngleToTarget(PlayerEntity attacker, PlayerEntity victim) {
+        Vec3d look = attacker.getRotationVec(1.0f).normalize();
+        Vec3d toTarget = new Vec3d(
                 victim.getX() - attacker.getX(),
-                (victim.getY() + victim.getBbHeight() * 0.5) - (attacker.getY() + attacker.getEyeHeight()),
+                (victim.getY() + victim.getHeight() * 0.5) - (attacker.getY() + attacker.getStandingEyeHeight()),
                 victim.getZ() - attacker.getZ()
         ).normalize();
-        double dot = Mth.clamp(look.dot(toTarget), -1.0, 1.0);
+        double dot = MathHelper.clamp(look.dotProduct(toTarget), -1.0, 1.0);
         return Math.toDegrees(Math.acos(dot));
     }
 
@@ -2768,29 +2767,25 @@ public class AutoModerClient implements ClientModInitializer {
     // =========================================================================
 
     private void registerHudRenderer() {
-        HudElementRegistry.attachElementAfter(
-                VanillaHudElements.HOTBAR,
-                ResourceLocation.fromNamespaceAndPath(MOD_ID, "hud"),
-                (ctx, deltaTracker) -> {
-                    Minecraft client = Minecraft.getInstance();
-                    if (client.level == null || client.player == null) return;
+        HudRenderCallback.EVENT.register((ctx, tickCounter) -> {
+            MinecraftClient client = MinecraftClient.getInstance();
+            if (client.world == null || client.player == null) return;
 
-                    if (config.enabled && config.showModuleHud && DatabaseManager.isAuthorized()) {
-                        renderActiveModulesHud(ctx, client);
-                    }
+            if (config.enabled && config.showModuleHud && DatabaseManager.isAuthorized()) {
+                renderActiveModulesHud(ctx, client);
+            }
 
-                    if (activeCheatCheck != null) {
-                        renderCheatCheckTimerHud(ctx, client);
-                    }
+            if (activeCheatCheck != null) {
+                renderCheatCheckTimerHud(ctx, client);
+            }
 
-                    if (config.enabled && DatabaseManager.isAuthorized() && config.cheatRadarEnabled) {
-                        renderCheatRadarPlates(ctx, client);
-                    }
-                }
-        );
+            if (config.enabled && DatabaseManager.isAuthorized() && config.cheatRadarEnabled) {
+                renderCheatRadarPlates(ctx, client);
+            }
+        });
     }
 
-    private void renderActiveModulesHud(GuiGraphics ctx, Minecraft client) {
+    private void renderActiveModulesHud(DrawContext ctx, MinecraftClient client) {
         List<String> lines = new ArrayList<>();
         lines.add("§b§lAutoModer §a[ON]");
 
@@ -2812,7 +2807,7 @@ public class AutoModerClient implements ClientModInitializer {
 
         int maxW = 0;
         for (String line : lines) {
-            int w = client.font.width(line);
+            int w = client.textRenderer.getWidth(line);
             if (w > maxW) maxW = w;
         }
 
@@ -2829,16 +2824,16 @@ public class AutoModerClient implements ClientModInitializer {
 
         int ty = y + 5;
         for (String line : lines) {
-            ctx.drawString(client.font, line, x + 7, ty, 0xFFFFFFFF, true);
+            ctx.drawTextWithShadow(client.textRenderer, line, x + 7, ty, 0xFFFFFFFF);
             ty += 11;
         }
     }
 
-    private void renderCheatCheckTimerHud(GuiGraphics ctx, Minecraft client) {
+    private void renderCheatCheckTimerHud(DrawContext ctx, MinecraftClient client) {
         ActiveCheatCheck chk = activeCheatCheck;
         if (chk == null) return;
 
-        int sw = client.getWindow().getGuiScaledWidth();
+        int sw = client.getWindow().getScaledWidth();
         int boxW = 172;
         int boxH = 44;
         int x = sw - boxW - 10;
@@ -2856,38 +2851,38 @@ public class AutoModerClient implements ClientModInitializer {
         ctx.fill(x, y, x + 1, y + boxH, borderCol);
         ctx.fill(x + boxW - 1, y, x + boxW, y + boxH, borderCol);
 
-        ctx.drawString(client.font, "§6Проверка 5.1 §7| §e" + timerStr, x + 8, y + 6, 0xFFFFFFFF, true);
-        ctx.drawString(client.font, "§7Игрок: §f" + chk.targetNick, x + 8, y + 19, 0xFFFFFFFF, true);
+        ctx.drawTextWithShadow(client.textRenderer, "§6Проверка 5.1 §7| §e" + timerStr, x + 8, y + 6, 0xFFFFFFFF);
+        ctx.drawTextWithShadow(client.textRenderer, "§7Игрок: §f" + chk.targetNick, x + 8, y + 19, 0xFFFFFFFF);
         String st = chk.targetLeftServer
                 ? "§cЛИВ С ПРОВЕРКИ!"
                 : (chk.timerExpired ? "§cВРЕМЯ ВЫШЛО (ИГНОР)!" : "§a/seen 30с • Alt → меню");
-        ctx.drawString(client.font, st, x + 8, y + 31, 0xFFFFFFFF, true);
+        ctx.drawTextWithShadow(client.textRenderer, st, x + 8, y + 31, 0xFFFFFFFF);
     }
 
-    private void renderCheatRadarPlates(GuiGraphics ctx, Minecraft client) {
+    private void renderCheatRadarPlates(DrawContext ctx, MinecraftClient client) {
         Camera camera = resolveMainCamera(client.gameRenderer);
         if (camera == null) return;
 
-        Vec3 camPos = getCameraPosition(camera, client);
-        float camYaw = camera.getYRot();
-        float camPitch = camera.getXRot();
+        Vec3d camPos = getCameraPosition(camera, client);
+        float camYaw = camera.getYaw();
+        float camPitch = camera.getPitch();
 
-        Vec3 forward = Vec3.directionFromRotation(camPitch, camYaw).normalize();
-        Vec3 right = Vec3.directionFromRotation(0.0f, camYaw + 90.0f).normalize();
-        Vec3 up = right.cross(forward).normalize();
+        Vec3d forward = Vec3d.fromPolar(camPitch, camYaw).normalize();
+        Vec3d right = Vec3d.fromPolar(0.0f, camYaw + 90.0f).normalize();
+        Vec3d up = right.crossProduct(forward).normalize();
 
-        double fovRad = Math.toRadians(client.options.fov().get());
+        double fovRad = Math.toRadians(client.options.getFov().getValue());
         double tanHalfFov = Math.tan(fovRad / 2.0);
-        int sw = client.getWindow().getGuiScaledWidth();
-        int sh = client.getWindow().getGuiScaledHeight();
+        int sw = client.getWindow().getScaledWidth();
+        int sh = client.getWindow().getScaledHeight();
         double aspect = (double) sw / Math.max(1, sh);
 
-        for (Player target : client.level.players()) {
+        for (PlayerEntity target : client.world.getPlayers()) {
             if (target == client.player || target.isSpectator()) continue;
             if (!isRealPlayerInTab(client, target)) continue;
             if (target.isCreative() || target.getAbilities().flying) continue;
 
-            RadarTrack track = radarTracks.get(target.getUUID());
+            RadarTrack track = radarTracks.get(target.getUuid());
             if (track == null || track.scores.isEmpty()) continue;
 
             List> active = new ArrayList<>();
@@ -2913,14 +2908,14 @@ public class AutoModerClient implements ClientModInitializer {
             }
             String label = sb.toString();
 
-            Vec3 headWorld = new Vec3(target.getX(), target.getY() + target.getBbHeight() + 0.55, target.getZ());
-            Vec3 rel = headWorld.subtract(camPos);
+            Vec3d headWorld = new Vec3d(target.getX(), target.getY() + target.getHeight() + 0.55, target.getZ());
+            Vec3d rel = headWorld.subtract(camPos);
 
-            double zCam = rel.dot(forward);
+            double zCam = rel.dotProduct(forward);
             if (zCam <= 0.15) continue;
 
-            double xCam = rel.dot(right);
-            double yCam = rel.dot(up);
+            double xCam = rel.dotProduct(right);
+            double yCam = rel.dotProduct(up);
 
             double ndcX = xCam / (zCam * tanHalfFov * aspect);
             double ndcY = -yCam / (zCam * tanHalfFov);
@@ -2930,7 +2925,7 @@ public class AutoModerClient implements ClientModInitializer {
 
             if (sx < -60 || sx > sw + 60 || sy < -30 || sy > sh + 30) continue;
 
-            int textW = client.font.width(label);
+            int textW = client.textRenderer.getWidth(label);
             int boxX = sx - textW / 2 - 3;
             int boxY = sy - 10;
             int boxW = textW + 6;
@@ -2942,7 +2937,7 @@ public class AutoModerClient implements ClientModInitializer {
             ctx.fill(boxX, boxY + boxH - 1, boxX + boxW, boxY + boxH, borderColor);
             ctx.fill(boxX, boxY, boxX + 1, boxY + boxH, borderColor);
             ctx.fill(boxX + boxW - 1, boxY, boxX + boxW, boxY + boxH, borderColor);
-            ctx.drawString(client.font, label, sx - textW / 2, boxY + 2, 0xFFFFFFFF, true);
+            ctx.drawTextWithShadow(client.textRenderer, label, sx - textW / 2, boxY + 2, 0xFFFFFFFF);
         }
     }
 
@@ -2966,33 +2961,33 @@ public class AutoModerClient implements ClientModInitializer {
         return null;
     }
 
-    private static Vec3 getCameraPosition(Camera camera, Minecraft client) {
+    private static Vec3d getCameraPosition(Camera camera, MinecraftClient client) {
         try {
             if (!cameraPosMethodSearched) {
                 cameraPosMethodSearched = true;
                 for (Method m : Camera.class.getMethods()) {
-                    if (m.getParameterCount() == 0 && m.getReturnType() == Vec3.class) {
+                    if (m.getParameterCount() == 0 && m.getReturnType() == Vec3d.class) {
                         cachedCameraPosMethod = m;
                         break;
                     }
                 }
             }
             if (cachedCameraPosMethod != null) {
-                Vec3 pos = (Vec3) cachedCameraPosMethod.invoke(camera);
-                if (pos != null && pos.lengthSqr() > 0.0001) {
+                Vec3d pos = (Vec3d) cachedCameraPosMethod.invoke(camera);
+                if (pos != null && pos.lengthSquared() > 0.0001) {
                     return pos;
                 }
             }
         } catch (Exception ignored) {
         }
-        return client.player != null ? client.player.getEyePosition() : Vec3.ZERO;
+        return client.player != null ? client.player.getEyePos() : Vec3d.ZERO;
     }
 
-    private static boolean isRealPlayerInTab(Minecraft client, Player player) {
-        if (client.getConnection() == null) return false;
-        PlayerInfo entry = client.getConnection().getPlayerInfo(player.getUUID());
+    private static boolean isRealPlayerInTab(MinecraftClient client, PlayerEntity player) {
+        if (client.getNetworkHandler() == null) return false;
+        PlayerListEntry entry = client.getNetworkHandler().getPlayerListEntry(player.getUuid());
         if (entry == null || entry.getProfile() == null) return false;
-        int v = player.getUUID().version();
+        int v = player.getUuid().version();
         return v == 3 || v == 4;
     }
 
@@ -3103,16 +3098,16 @@ public class AutoModerClient implements ClientModInitializer {
         }
     }
 
-    private static void sendClientChatComponent(Component comp) {
-        Minecraft client = Minecraft.getInstance();
+    private static void sendClientChatComponent(Text comp) {
+        MinecraftClient client = MinecraftClient.getInstance();
         if (client == null) return;
         if (client.player != null) {
-            client.player.displayClientMessage(comp, false);
+            client.player.sendMessage(comp, false);
         }
     }
 
     public static void info(String msg) {
-        sendClientChatComponent(Component.literal("§8[§6AutoModer§8] §r" + msg));
+        sendClientChatComponent(Text.literal("§8[§6AutoModer§8] §r" + msg));
     }
 
     public static String stripFormatting(String s) {
@@ -3124,11 +3119,11 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     public static String getToggleKeyName() {
-        return toggleModKey != null ? toggleModKey.getTranslatedKeyMessage().getString() : "F8";
+        return toggleModKey != null ? toggleModKey.getBoundKeyLocalizedText().getString() : "F8";
     }
 
     public static String getMenuKeyName() {
-        return openMenuKey != null ? openMenuKey.getTranslatedKeyMessage().getString() : "Left Alt";
+        return openMenuKey != null ? openMenuKey.getBoundKeyLocalizedText().getString() : "Left Alt";
     }
 
     public static void ensureStatsPeriodCurrent() {
