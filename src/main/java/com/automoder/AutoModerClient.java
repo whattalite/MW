@@ -2885,7 +2885,7 @@ public class AutoModerClient implements ClientModInitializer {
             RadarTrack track = radarTracks.get(target.getUuid());
             if (track == null || track.scores.isEmpty()) continue;
 
-            List> active = new ArrayList<>();
+            var active = new ArrayList<>();
             double maxScore = 0.0;
             for (Map.Entry<String, Double> entry : track.scores.entrySet()) {
                 double val = entry.getValue();
