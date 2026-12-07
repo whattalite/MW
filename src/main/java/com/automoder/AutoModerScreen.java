@@ -27,7 +27,7 @@ public class AutoModerScreen extends Screen {
 
     // Палитра (полупрозрачное тёмное стекло + холодный ледяной акцент под воду и туман)
     private static final int COL_BACKDROP      = 0x7A04060A;
-    private static final int COL_GLASS_MAIN    = 0xB80B0F17;
+    private static final int COL_GLASS_MAIN    = 0x920B0F17;
     private static final int COL_GLASS_SIDEBAR = 0xCC070A10;
     private static final int COL_CARD_BG       = 0x8C121824;
     private static final int COL_CARD_HOVER    = 0xB51A2334;
@@ -146,9 +146,12 @@ public class AutoModerScreen extends Screen {
                                 ni.setColorArgb(px, py, abgr);
                             }
                         }
-
-                        Identifier id = Identifier.of("automoder", "dynamic/menu_bg_frame_" + i);
-                        NativeImageBackedTexture tex = new NativeImageBackedTexture(() -> "automoder_bg_" + i, ni);
+                        
+                        final int frameIndex = i;
+                        Identifier id = Identifier.of("automoder", "dynamic/menu_bg_frame_" + frameIndex);
+                        NativeImageBackedTexture tex = new NativeImageBackedTexture(
+                            () -> "automoder_bg_" + frameIndex, ni
+                        );
                         client.getTextureManager().registerTexture(id, tex);
                         frameIds.add(id);
                         frameDelaysMs.add(delayMs);
@@ -245,7 +248,7 @@ public class AutoModerScreen extends Screen {
 
     // Размеры меню оставлены точно такими же (540x330)
     private int winX, winY, winW, winH;
-    private final int sidebarW = 136;
+    private final int sidebarW = 150;
 
     private long openedAtMs = 0L;
     private float tabIndicatorY = -1f;
@@ -279,8 +282,8 @@ public class AutoModerScreen extends Screen {
         if (openedAtMs == 0L) {
             openedAtMs = System.currentTimeMillis();
         }
-        winW = Math.min(540, this.width - 24);
-        winH = Math.min(330, this.height - 20);
+        winW = Math.min(620, this.width - 24);
+        winH = Math.min(360, this.height - 20);
         winX = (this.width - winW) / 2;
         winY = (this.height - winH) / 2;
 
@@ -726,10 +729,11 @@ public class AutoModerScreen extends Screen {
         // Контент вкладок
         renderTabContent(ctx, cx, cw, drawWinY);
 
-        // Анимированные стеклянные кнопки
-        renderAnimatedButtons(ctx, mouseX, mouseY, delta, slideOffsetY);
-
+        // Сначала стандартные виджеты и поля ввода
         super.render(ctx, mouseX, mouseY, delta);
+        
+        // Затем собственное оформление кнопок поверх стандартного
+        renderAnimatedButtons(ctx, mouseX, mouseY, delta, slideOffsetY);
     }
 
     private void renderBlurredGifBackground(DrawContext ctx, int x, int y, int w, int h) {
@@ -745,7 +749,7 @@ public class AutoModerScreen extends Screen {
                     0f, 0f,
                     w, h,
                     w, h,
-                    0x99FFFFFF
+                    0xCCFFFFFF
             );
             ctx.disableScissor();
         } else {
@@ -787,17 +791,41 @@ public class AutoModerScreen extends Screen {
             }
             case NOTES -> {
                 drawGlassCard(ctx, cx, yBase + 106, cw, 190);
-                ctx.drawTextWithShadow(this.textRenderer, "§bОбщие заметки персонала (Firebase):", cx + 10, yBase + 114, COL_TEXT_PRIMARY);
-                Map<String, DatabaseManager.SharedNote> notes = DatabaseManager.getAllSharedNotesSnapshot();
+                
+                ctx.drawTextWithShadow(
+                    this.textRenderer,
+                    "§bОбщие заметки персонала (Firebase):",
+                    cx + 10, yBase + 114, COL_TEXT_PRIMARY
+                );
+                
+                Collection<DatabaseManager.PlayerNote> notes =
+                    DatabaseManager.getAllNotesSnapshot();
+                
                 if (notes.isEmpty()) {
-                    ctx.drawTextWithShadow(this.textRenderer, "§7Заметок пока нет. Добавьте выше или через §e/note <ник> <текст>", cx + 10, yBase + 132, COL_TEXT_MUTED);
+                    ctx.drawTextWithShadow(
+                        this.textRenderer,
+                        "§7Заметок пока нет. Добавьте новую через поле выше.",
+                        cx + 10, yBase + 132, COL_TEXT_MUTED
+                    );
                 } else {
                     int ny = yBase + 132;
                     int shown = 0;
-                    for (DatabaseManager.SharedNote n : notes.values()) {
+
+                    
+                    for (DatabaseManager.PlayerNote n : notes) {
                         if (shown++ >= 8) break;
-                        String line = "§e" + n.nick + "§7: §f" + trimText(n.text, 38) + " §8(" + n.author + ")";
-                        ctx.drawTextWithShadow(this.textRenderer, line, cx + 10, ny, COL_TEXT_PRIMARY);
+                        
+                        String line = "§e" + n.nick()
+                            + "§7: §f" + trimText(n.text(), 38)
+                            + " §8(" + n.author() + ")";
+                        
+                        ctx.drawTextWithShadow(
+                            this.textRenderer,
+                            line,
+                            cx + 10, ny,
+                            COL_TEXT_PRIMARY
+                        );
+                        
                         ny += 18;
                     }
                 }
