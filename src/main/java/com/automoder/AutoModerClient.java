@@ -11,8 +11,8 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.message.v1.ClientReceiveMessageEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.fabricmc.fabric.api.client.rendering.v1.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.VanillaHudElements;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Camera;
 import net.minecraft.client.KeyMapping;
@@ -617,25 +617,21 @@ public class AutoModerClient implements ClientModInitializer {
         ensureStatsPeriodCurrent();
         DatabaseManager.verifySavedNickAsync();
 
-        KeyMapping.Category modCategory = KeyMapping.Category.register(
-                ResourceLocation.fromNamespaceAndPath(MOD_ID, "general")
-        );
-
         int f8Code = InputConstants.getKey("key.keyboard.f8").getValue();
         int leftAltCode = InputConstants.getKey("key.keyboard.left.alt").getValue();
 
-        toggleModKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+        toggleModKey = KeyBindingHelper.registerKeyMapping(new KeyMapping(
                 "key.automoder.toggle",
                 InputConstants.Type.KEYSYM,
                 f8Code,
-                modCategory
+                "category.automoder.general"
         ));
 
-        openMenuKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
+        openMenuKey = KeyBindingHelper.registerKeyMapping(new KeyMapping(
                 "key.automoder.menu",
                 InputConstants.Type.KEYSYM,
                 leftAltCode,
-                modCategory
+                "category.automoder.general"
         ));
 
         registerCommands();
@@ -2773,7 +2769,7 @@ public class AutoModerClient implements ClientModInitializer {
     }
 
     // =========================================================================
-    // HUD-РЕНДЕР: ВИДЖЕТ АКТИВНЫХ МОДУЛЕЙ + ТАЙМЕР /WW + ЧИТ-РАДАР (1.21.11)
+    // HUD-РЕНДЕР: ВИДЖЕТ АКТИВНЫХ МОДУЛЕЙ + ТАЙМЕР /WW + ЧИТ-РАДАР
     // =========================================================================
 
     private void registerHudRenderer() {
