@@ -1,11 +1,11 @@
 package com.automoder;
 
-import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.network.chat.Component;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.widget.ButtonWidget;
+import net.minecraft.client.gui.widget.TextFieldWidget;
+import net.minecraft.text.Text;
 
 import java.util.Collection;
 import java.util.List;
@@ -34,17 +34,17 @@ public class AutoModerScreen extends Screen {
     private int panelH;
 
     // Поля ввода
-    private EditBox nickRegBox;
-    private EditBox targetPlayerBox;
-    private EditBox banReason51Box;
-    private EditBox noteNickBox;
-    private EditBox noteTextBox;
-    private EditBox discordNickBox;
-    private EditBox twoIpTokenBox;
-    private EditBox waitSecBox;
+    private TextFieldWidget nickRegBox;
+    private TextFieldWidget targetPlayerBox;
+    private TextFieldWidget banReason51Box;
+    private TextFieldWidget noteNickBox;
+    private TextFieldWidget noteTextBox;
+    private TextFieldWidget discordNickBox;
+    private TextFieldWidget twoIpTokenBox;
+    private TextFieldWidget waitSecBox;
 
     public AutoModerScreen() {
-        super(Component.literal("AutoModer"));
+        super(Text.literal("AutoModer"));
     }
 
     @Override
@@ -65,15 +65,15 @@ public class AutoModerScreen extends Screen {
             Tab tab = tabs[i];
             int tx = this.panelX + 12 + i * (tabW + tabGap);
             String label = (tab == currentTab) ? "§b§l" + tab.title : "§7" + tab.title;
-            this.addRenderableWidget(Button.builder(Component.literal(label), btn -> {
+            this.addDrawableChild(ButtonWidget.builder(Text.literal(label), btn -> {
                 this.currentTab = tab;
-                this.rebuildWidgets();
-            }).bounds(tx, tabY, tabW, 20).build());
+                this.clearAndInit();
+            }).dimensions(tx, tabY, tabW, 20).build());
         }
 
         // Кнопка закрытия
-        this.addRenderableWidget(Button.builder(Component.literal("§c✕"), btn -> this.onClose())
-                .bounds(this.panelX + this.panelW - 26, this.panelY + 6, 18, 16)
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§c✕"), btn -> this.close())
+                .dimensions(this.panelX + this.panelW - 26, this.panelY + 6, 18, 16)
                 .build());
 
         int contentY = this.panelY + 58;
@@ -96,224 +96,224 @@ public class AutoModerScreen extends Screen {
     }
 
     private void initAuthWidgets(int x, int y, int w) {
-        this.nickRegBox = new EditBox(this.font, x, y + 36, w - 110, 20, Component.literal("Ник хелпера"));
+        this.nickRegBox = new TextFieldWidget(this.textRenderer, x, y + 36, w - 110, 20, Text.literal("Ник хелпера"));
         this.nickRegBox.setMaxLength(24);
-        this.nickRegBox.setValue(AutoModerClient.config.myNick != null ? AutoModerClient.config.myNick : "");
-        this.addRenderableWidget(this.nickRegBox);
+        this.nickRegBox.setText(AutoModerClient.config.myNick != null ? AutoModerClient.config.myNick : "");
+        this.addDrawableChild(this.nickRegBox);
 
-        this.addRenderableWidget(Button.builder(Component.literal("§aПривязать ник"), btn -> {
-            String nick = this.nickRegBox.getValue().trim();
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§aПривязать ник"), btn -> {
+            String nick = this.nickRegBox.getText().trim();
             if (!nick.isEmpty()) {
                 DatabaseManager.registerNickAsync(nick).thenRun(() ->
-                        Minecraft.getInstance().execute(this::rebuildWidgets));
+                        MinecraftClient.getInstance().execute(this::clearAndInit));
             }
-        }).bounds(x + w - 104, y + 36, 104, 20).build());
+        }).dimensions(x + w - 104, y + 36, 104, 20).build());
 
-        this.addRenderableWidget(Button.builder(Component.literal("§7Обновить статус"), btn ->
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§7Обновить статус"), btn ->
                 DatabaseManager.verifySavedNickAsync()
-        ).bounds(x, y + 66, 130, 20).build());
+        ).dimensions(x, y + 66, 130, 20).build());
     }
 
     private void initModulesWidgets(int x, int y, int w) {
         int btnW = (w - 10) / 2;
 
-        this.addRenderableWidget(Button.builder(
-                Component.literal("Мод: " + (AutoModerClient.config.enabled ? "§aВКЛ" : "§cВЫКЛ")),
+        this.addDrawableChild(ButtonWidget.builder(
+                Text.literal("Мод: " + (AutoModerClient.config.enabled ? "§aВКЛ" : "§cВЫКЛ")),
                 btn -> {
                     AutoModerClient.config.enabled = !AutoModerClient.config.enabled;
                     AutoModerClient.saveConfig();
-                    this.rebuildWidgets();
+                    this.clearAndInit();
                 }
-        ).bounds(x, y, btnW, 22).build());
+        ).dimensions(x, y, btnW, 22).build());
 
-        this.addRenderableWidget(Button.builder(
-                Component.literal("Авто-Дон: " + (AutoModerClient.config.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ")),
+        this.addDrawableChild(ButtonWidget.builder(
+                Text.literal("Авто-Дон: " + (AutoModerClient.config.autoPunishDonators ? "§aВКЛ" : "§cВЫКЛ")),
                 btn -> {
                     AutoModerClient.config.autoPunishDonators = !AutoModerClient.config.autoPunishDonators;
                     AutoModerClient.saveConfig();
-                    this.rebuildWidgets();
+                    this.clearAndInit();
                 }
-        ).bounds(x + btnW + 10, y, btnW, 22).build());
+        ).dimensions(x + btnW + 10, y, btnW, 22).build());
 
-        this.addRenderableWidget(Button.builder(
-                Component.literal("Авто 5.3 (/24): " + (AutoModerClient.config.autoCheck53 ? "§aВКЛ" : "§cВЫКЛ")),
+        this.addDrawableChild(ButtonWidget.builder(
+                Text.literal("Авто 5.3 (/24): " + (AutoModerClient.config.autoCheck53 ? "§aВКЛ" : "§cВЫКЛ")),
                 btn -> {
                     AutoModerClient.config.autoCheck53 = !AutoModerClient.config.autoCheck53;
                     AutoModerClient.saveConfig();
-                    this.rebuildWidgets();
+                    this.clearAndInit();
                 }
-        ).bounds(x, y + 28, btnW, 22).build());
+        ).dimensions(x, y + 28, btnW, 22).build());
 
-        this.addRenderableWidget(Button.builder(
-                Component.literal("Чит-радар: " + (AutoModerClient.config.cheatRadarEnabled ? "§aВКЛ" : "§cВЫКЛ")),
+        this.addDrawableChild(ButtonWidget.builder(
+                Text.literal("Чит-радар: " + (AutoModerClient.config.cheatRadarEnabled ? "§aВКЛ" : "§cВЫКЛ")),
                 btn -> {
                     AutoModerClient.config.cheatRadarEnabled = !AutoModerClient.config.cheatRadarEnabled;
                     AutoModerClient.saveConfig();
-                    this.rebuildWidgets();
+                    this.clearAndInit();
                 }
-        ).bounds(x + btnW + 10, y + 28, btnW, 22).build());
+        ).dimensions(x + btnW + 10, y + 28, btnW, 22).build());
 
-        this.addRenderableWidget(Button.builder(
-                Component.literal("HUD модулей: " + (AutoModerClient.config.showModuleHud ? "§aВКЛ" : "§cВЫКЛ")),
+        this.addDrawableChild(ButtonWidget.builder(
+                Text.literal("HUD модулей: " + (AutoModerClient.config.showModuleHud ? "§aВКЛ" : "§cВЫКЛ")),
                 btn -> {
                     AutoModerClient.config.showModuleHud = !AutoModerClient.config.showModuleHud;
                     AutoModerClient.saveConfig();
-                    this.rebuildWidgets();
+                    this.clearAndInit();
                 }
-        ).bounds(x, y + 56, btnW, 22).build());
+        ).dimensions(x, y + 56, btnW, 22).build());
 
-        this.addRenderableWidget(Button.builder(
-                Component.literal("Ждать причину в чате: " + (AutoModerClient.config.waitForReason ? "§aВКЛ" : "§cВЫКЛ")),
+        this.addDrawableChild(ButtonWidget.builder(
+                Text.literal("Ждать причину в чате: " + (AutoModerClient.config.waitForReason ? "§aВКЛ" : "§cВЫКЛ")),
                 btn -> {
                     AutoModerClient.config.waitForReason = !AutoModerClient.config.waitForReason;
                     AutoModerClient.saveConfig();
-                    this.rebuildWidgets();
+                    this.clearAndInit();
                 }
-        ).bounds(x + btnW + 10, y + 56, btnW, 22).build());
+        ).dimensions(x + btnW + 10, y + 56, btnW, 22).build());
     }
 
     private void initChecksWidgets(int x, int y, int w) {
-        this.targetPlayerBox = new EditBox(this.font, x, y + 14, w - 180, 20, Component.literal("Ник игрока"));
+        this.targetPlayerBox = new TextFieldWidget(this.textRenderer, x, y + 14, w - 180, 20, Text.literal("Ник игрока"));
         this.targetPlayerBox.setMaxLength(24);
         if (AutoModerClient.activeCheatCheck != null) {
-            this.targetPlayerBox.setValue(AutoModerClient.activeCheatCheck.targetNick);
+            this.targetPlayerBox.setText(AutoModerClient.activeCheatCheck.targetNick);
         }
-        this.addRenderableWidget(this.targetPlayerBox);
+        this.addDrawableChild(this.targetPlayerBox);
 
-        this.addRenderableWidget(Button.builder(Component.literal("§6Вызвать 5.1 (/ww)"), btn -> {
-            String nick = this.targetPlayerBox.getValue().trim();
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§6Вызвать 5.1 (/ww)"), btn -> {
+            String nick = this.targetPlayerBox.getText().trim();
             if (!nick.isEmpty()) {
                 AutoModerClient.startCheatCheck(nick);
-                this.onClose();
+                this.close();
             }
-        }).bounds(x + w - 174, y + 14, 96, 20).build());
+        }).dimensions(x + w - 174, y + 14, 96, 20).build());
 
-        this.addRenderableWidget(Button.builder(Component.literal("§b/ipcheck"), btn -> {
-            String nick = this.targetPlayerBox.getValue().trim();
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§b/ipcheck"), btn -> {
+            String nick = this.targetPlayerBox.getText().trim();
             if (!nick.isEmpty()) {
                 AutoModerClient.startAccountIpCheck(nick);
-                this.onClose();
+                this.close();
             }
-        }).bounds(x + w - 74, y + 14, 74, 20).build());
+        }).dimensions(x + w - 74, y + 14, 74, 20).build());
 
-        this.addRenderableWidget(Button.builder(Component.literal("§eОстановить /ipcheck"), btn -> {
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§eОстановить /ipcheck"), btn -> {
             AutoModerClient.stopAccountIpCheck();
-            this.rebuildWidgets();
-        }).bounds(x, y + 40, 140, 20).build());
+            this.clearAndInit();
+        }).dimensions(x, y + 40, 140, 20).build());
 
         if (AutoModerClient.activeCheatCheck != null) {
-            this.banReason51Box = new EditBox(this.font, x, y + 92, w - 190, 20, Component.literal("Причина бана 5.1 (напр. отказ / читы)"));
+            this.banReason51Box = new TextFieldWidget(this.textRenderer, x, y + 92, w - 190, 20, Text.literal("Причина бана 5.1 (напр. отказ / читы)"));
             this.banReason51Box.setMaxLength(60);
-            this.banReason51Box.setValue(AutoModerClient.activeCheatCheck.pendingBanReason);
-            this.addRenderableWidget(this.banReason51Box);
+            this.banReason51Box.setText(AutoModerClient.activeCheatCheck.pendingBanReason);
+            this.addDrawableChild(this.banReason51Box);
 
-            this.addRenderableWidget(Button.builder(Component.literal("§cЗабанить 5.1"), btn -> {
-                String r = this.banReason51Box.getValue().trim();
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("§cЗабанить 5.1"), btn -> {
+                String r = this.banReason51Box.getText().trim();
                 AutoModerClient.executeCheatCheckBan(AutoModerClient.activeCheatCheck.targetNick, r);
-                this.rebuildWidgets();
-            }).bounds(x + w - 184, y + 92, 92, 20).build());
+                this.clearAndInit();
+            }).dimensions(x + w - 184, y + 92, 92, 20).build());
 
-            this.addRenderableWidget(Button.builder(Component.literal("§aОтпустить"), btn -> {
+            this.addDrawableChild(ButtonWidget.builder(Text.literal("§aОтпустить"), btn -> {
                 AutoModerClient.releaseCheatCheck();
-                this.rebuildWidgets();
-            }).bounds(x + w - 88, y + 92, 88, 20).build());
+                this.clearAndInit();
+            }).dimensions(x + w - 88, y + 92, 88, 20).build());
         }
     }
 
     private void initNotesWidgets(int x, int y, int w) {
-        this.noteNickBox = new EditBox(this.font, x, y + 12, 115, 20, Component.literal("Ник"));
+        this.noteNickBox = new TextFieldWidget(this.textRenderer, x, y + 12, 115, 20, Text.literal("Ник"));
         this.noteNickBox.setMaxLength(24);
-        this.addRenderableWidget(this.noteNickBox);
+        this.addDrawableChild(this.noteNickBox);
 
-        this.noteTextBox = new EditBox(this.font, x + 120, y + 12, w - 235, 20, Component.literal("Текст заметки"));
+        this.noteTextBox = new TextFieldWidget(this.textRenderer, x + 120, y + 12, w - 235, 20, Text.literal("Текст заметки"));
         this.noteTextBox.setMaxLength(120);
-        this.addRenderableWidget(this.noteTextBox);
+        this.addDrawableChild(this.noteTextBox);
 
-        this.addRenderableWidget(Button.builder(Component.literal("§aСохранить"), btn -> {
-            String n = this.noteNickBox.getValue().trim();
-            String t = this.noteTextBox.getValue().trim();
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§aСохранить"), btn -> {
+            String n = this.noteNickBox.getText().trim();
+            String t = this.noteTextBox.getText().trim();
             if (!n.isEmpty() && !t.isEmpty()) {
                 AutoModerClient.saveNoteFromCommand(n, t);
-                this.noteNickBox.setValue("");
-                this.noteTextBox.setValue("");
-                this.rebuildWidgets();
+                this.noteNickBox.setText("");
+                this.noteTextBox.setText("");
+                this.clearAndInit();
             }
-        }).bounds(x + w - 110, y + 12, 62, 20).build());
+        }).dimensions(x + w - 110, y + 12, 62, 20).build());
 
-        this.addRenderableWidget(Button.builder(Component.literal("§cУдал."), btn -> {
-            String n = this.noteNickBox.getValue().trim();
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§cУдал."), btn -> {
+            String n = this.noteNickBox.getText().trim();
             if (!n.isEmpty()) {
                 AutoModerClient.deleteNoteFromCommand(n);
-                this.noteNickBox.setValue("");
-                this.rebuildWidgets();
+                this.noteNickBox.setText("");
+                this.clearAndInit();
             }
-        }).bounds(x + w - 44, y + 12, 44, 20).build());
+        }).dimensions(x + w - 44, y + 12, 44, 20).build());
     }
 
     private void initLogsWidgets(int x, int y, int w) {
-        this.addRenderableWidget(Button.builder(Component.literal("§7Очистить логи действий"), btn -> {
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§7Очистить логи действий"), btn -> {
             AutoModerClient.actionLogs.clear();
-            this.rebuildWidgets();
-        }).bounds(x, y, 160, 18).build());
+            this.clearAndInit();
+        }).dimensions(x, y, 160, 18).build());
 
-        this.addRenderableWidget(Button.builder(Component.literal("§7Очистить лог чата"), btn -> {
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§7Очистить лог чата"), btn -> {
             synchronized (AutoModerClient.chatViolationLogs) {
                 AutoModerClient.chatViolationLogs.clear();
             }
-            this.rebuildWidgets();
-        }).bounds(x + 168, y, 140, 18).build());
+            this.clearAndInit();
+        }).dimensions(x + 168, y, 140, 18).build());
     }
 
     private void initStatsWidgets(int x, int y, int w) {
         AutoModerClient.ensureStatsPeriodCurrent();
-        this.addRenderableWidget(Button.builder(Component.literal("§eСбросить дневную статистику"), btn -> {
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§eСбросить дневную статистику"), btn -> {
             AutoModerClient.config.dailyPlaytimeMs = 0L;
             AutoModerClient.config.dailyBans = 0;
             AutoModerClient.config.dailyMutes = 0;
             AutoModerClient.config.dailyChecks = 0;
             AutoModerClient.saveConfig();
-            this.rebuildWidgets();
-        }).bounds(x, y + 160, 185, 20).build());
+            this.clearAndInit();
+        }).dimensions(x, y + 160, 185, 20).build());
     }
 
     private void initSettingsWidgets(int x, int y, int w) {
-        this.discordNickBox = new EditBox(this.font, x + 135, y, w - 135, 20, Component.literal("Discord юз"));
+        this.discordNickBox = new TextFieldWidget(this.textRenderer, x + 135, y, w - 135, 20, Text.literal("Discord юз"));
         this.discordNickBox.setMaxLength(32);
-        this.discordNickBox.setValue(AutoModerClient.getDiscordNick());
-        this.addRenderableWidget(this.discordNickBox);
+        this.discordNickBox.setText(AutoModerClient.getDiscordNick());
+        this.addDrawableChild(this.discordNickBox);
 
-        this.twoIpTokenBox = new EditBox(this.font, x + 135, y + 28, w - 135, 20, Component.literal("2ip.io токен (опционально)"));
+        this.twoIpTokenBox = new TextFieldWidget(this.textRenderer, x + 135, y + 28, w - 135, 20, Text.literal("2ip.io токен (опционально)"));
         this.twoIpTokenBox.setMaxLength(80);
-        this.twoIpTokenBox.setValue(AutoModerClient.config.twoIpToken != null ? AutoModerClient.config.twoIpToken : "");
-        this.addRenderableWidget(this.twoIpTokenBox);
+        this.twoIpTokenBox.setText(AutoModerClient.config.twoIpToken != null ? AutoModerClient.config.twoIpToken : "");
+        this.addDrawableChild(this.twoIpTokenBox);
 
-        this.waitSecBox = new EditBox(this.font, x + 135, y + 56, 60, 20, Component.literal("Сек."));
+        this.waitSecBox = new TextFieldWidget(this.textRenderer, x + 135, y + 56, 60, 20, Text.literal("Сек."));
         this.waitSecBox.setMaxLength(2);
-        this.waitSecBox.setValue(String.valueOf(AutoModerClient.config.waitSeconds));
-        this.addRenderableWidget(this.waitSecBox);
+        this.waitSecBox.setText(String.valueOf(AutoModerClient.config.waitSeconds));
+        this.addDrawableChild(this.waitSecBox);
 
-        this.addRenderableWidget(Button.builder(Component.literal("§aСохранить настройки"), btn -> {
-            AutoModerClient.config.discordNick = this.discordNickBox.getValue().trim();
-            AutoModerClient.config.twoIpToken = this.twoIpTokenBox.getValue().trim();
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§aСохранить настройки"), btn -> {
+            AutoModerClient.config.discordNick = this.discordNickBox.getText().trim();
+            AutoModerClient.config.twoIpToken = this.twoIpTokenBox.getText().trim();
             try {
-                int sec = Integer.parseInt(this.waitSecBox.getValue().trim());
+                int sec = Integer.parseInt(this.waitSecBox.getText().trim());
                 AutoModerClient.config.waitSeconds = Math.max(1, Math.min(10, sec));
             } catch (NumberFormatException ignored) {
             }
             AutoModerClient.saveConfig();
             AutoModerClient.info("§aНастройки сохранены.");
-            this.rebuildWidgets();
-        }).bounds(x, y + 90, 155, 22).build());
+            this.clearAndInit();
+        }).dimensions(x, y + 90, 155, 22).build());
 
-        this.addRenderableWidget(Button.builder(Component.literal("§bСинхронизировать Firebase"), btn ->
+        this.addDrawableChild(ButtonWidget.builder(Text.literal("§bСинхронизировать Firebase"), btn ->
                 DatabaseManager.syncAllAsync().thenRun(() ->
-                        Minecraft.getInstance().execute(() ->
+                        MinecraftClient.getInstance().execute(() ->
                                 AutoModerClient.info("§aСинхронизация завершена!")))
-        ).bounds(x + 163, y + 90, 175, 22).build());
+        ).dimensions(x + 163, y + 90, 175, 22).build());
     }
 
     @Override
-    public void render(GuiGraphics ctx, int mouseX, int mouseY, float partialTick) {
+    public void render(DrawContext ctx, int mouseX, int mouseY, float delta) {
         // Фон панели
         ctx.fill(panelX, panelY, panelX + panelW, panelY + panelH, 0xE60B0F17);
         ctx.fill(panelX, panelY, panelX + panelW, panelY + 2, 0xFF38BDF8);
@@ -324,90 +324,90 @@ public class AutoModerScreen extends Screen {
         String authBadge = DatabaseManager.isAuthorized()
                 ? "§a[" + AutoModerClient.config.myNick + "]"
                 : "§c[Не авторизован]";
-        ctx.drawString(this.font, "§b§lAutoModer §7v1.0 " + authBadge, panelX + 12, panelY + 10, 0xFFFFFFFF, true);
+        ctx.drawTextWithShadow(this.textRenderer, "§b§lAutoModer §7v1.0 " + authBadge, panelX + 12, panelY + 10, 0xFFFFFFFF);
 
-        super.render(ctx, mouseX, mouseY, partialTick);
+        super.render(ctx, mouseX, mouseY, delta);
 
         int x = panelX + 16;
         int y = panelY + 58;
 
         if (!DatabaseManager.isAuthorized()) {
-            ctx.drawString(this.font, "§cДоступ ограничен. Привяжите ник из списка хелперов:", x, y + 4, 0xFFFFFFFF, true);
-            ctx.drawString(this.font, "§7Статус: §e" + DatabaseManager.getDetailedStatus(), x, y + 18, 0xFFFFFFFF, true);
+            ctx.drawTextWithShadow(this.textRenderer, "§cДоступ ограничен. Привяжите ник из списка хелперов:", x, y + 4, 0xFFFFFFFF);
+            ctx.drawTextWithShadow(this.textRenderer, "§7Статус: §e" + DatabaseManager.getDetailedStatus(), x, y + 18, 0xFFFFFFFF);
             return;
         }
 
         switch (currentTab) {
             case MODULES -> {
-                ctx.drawString(this.font, "§7Горячие клавиши: Вкл/Выкл мод — §e" + AutoModerClient.getToggleKeyName()
-                        + "§7, Меню — §e" + AutoModerClient.getMenuKeyName(), x, y + 94, 0xFFFFFFFF, true);
-                ctx.drawString(this.font, "§7Быстрые команды: §e/ww <ник>§7, §e/ipcheck <ник>§7, §e/ipcheck stop§7, §e/note§7, §e/qq", x, y + 110, 0xFFFFFFFF, true);
+                ctx.drawTextWithShadow(this.textRenderer, "§7Горячие клавиши: Вкл/Выкл мод — §e" + AutoModerClient.getToggleKeyName()
+                        + "§7, Меню — §e" + AutoModerClient.getMenuKeyName(), x, y + 94, 0xFFFFFFFF);
+                ctx.drawTextWithShadow(this.textRenderer, "§7Быстрые команды: §e/ww <ник>§7, §e/ipcheck <ник>§7, §e/ipcheck stop§7, §e/note§7, §e/qq", x, y + 110, 0xFFFFFFFF);
             }
             case CHECKS -> {
-                ctx.drawString(this.font, "§7Ник игрока для проверки 5.1 или /ipcheck:", x, y + 2, 0xFFFFFFFF, true);
+                ctx.drawTextWithShadow(this.textRenderer, "§7Ник игрока для проверки 5.1 или /ipcheck:", x, y + 2, 0xFFFFFFFF);
                 if (AutoModerClient.activeCheatCheck != null) {
                     AutoModerClient.ActiveCheatCheck chk = AutoModerClient.activeCheatCheck;
                     long remSec = chk.getRemainingMs() / 1000L;
                     String timer = String.format("%02d:%02d", remSec / 60L, remSec % 60L);
-                    ctx.drawString(this.font, "§6Активная проверка 5.1: §e" + chk.targetNick + " §7| Осталось: §e" + timer, x, y + 76, 0xFFFFFFFF, true);
+                    ctx.drawTextWithShadow(this.textRenderer, "§6Активная проверка 5.1: §e" + chk.targetNick + " §7| Осталось: §e" + timer, x, y + 76, 0xFFFFFFFF);
                 } else {
-                    ctx.drawString(this.font, "§8Активных проверок 5.1 сейчас нет.", x, y + 76, 0xFFFFFFFF, true);
+                    ctx.drawTextWithShadow(this.textRenderer, "§8Активных проверок 5.1 сейчас нет.", x, y + 76, 0xFFFFFFFF);
                 }
             }
             case NOTES -> {
-                ctx.drawString(this.font, "§7Добавить или обновить общую заметку на игрока:", x, y, 0xFFFFFFFF, true);
+                ctx.drawTextWithShadow(this.textRenderer, "§7Добавить или обновить общую заметку на игрока:", x, y, 0xFFFFFFFF);
                 Collection<DatabaseManager.PlayerNote> notes = DatabaseManager.getAllNotesSnapshot();
                 int ny = y + 42;
                 if (notes.isEmpty()) {
-                    ctx.drawString(this.font, "§8Заметок пока нет.", x, ny, 0xFFFFFFFF, true);
+                    ctx.drawTextWithShadow(this.textRenderer, "§8Заметок пока нет.", x, ny, 0xFFFFFFFF);
                 } else {
                     int shown = 0;
                     for (DatabaseManager.PlayerNote n : notes) {
                         if (shown++ >= 14) break;
-                        ctx.drawString(this.font, "§8• §e" + n.nick() + "§7: §f" + n.text() + " §8(" + n.author() + ")", x, ny, 0xFFFFFFFF, true);
+                        ctx.drawTextWithShadow(this.textRenderer, "§8• §e" + n.nick() + "§7: §f" + n.text() + " §8(" + n.author() + ")", x, ny, 0xFFFFFFFF);
                         ny += 13;
                     }
                 }
             }
             case LOGS -> {
                 int ly = y + 26;
-                ctx.drawString(this.font, "§6Последние действия мода:", x, ly, 0xFFFFFFFF, true);
+                ctx.drawTextWithShadow(this.textRenderer, "§6Последние действия мода:", x, ly, 0xFFFFFFFF);
                 ly += 13;
                 List<AutoModerClient.ActionLogEntry> logs = AutoModerClient.actionLogs;
                 if (logs.isEmpty()) {
-                    ctx.drawString(this.font, "§8Пока пусто.", x, ly, 0xFFFFFFFF, true);
+                    ctx.drawTextWithShadow(this.textRenderer, "§8Пока пусто.", x, ly, 0xFFFFFFFF);
                 } else {
                     int count = Math.min(12, logs.size());
                     for (int i = 0; i < count; i++) {
                         AutoModerClient.ActionLogEntry e = logs.get(i);
-                        ctx.drawString(this.font, "§8[" + e.time() + "] §e" + e.nick() + " §c[" + e.rule() + "] §7" + e.command(), x, ly, 0xFFFFFFFF, true);
+                        ctx.drawTextWithShadow(this.textRenderer, "§8[" + e.time() + "] §e" + e.nick() + " §c[" + e.rule() + "] §7" + e.command(), x, ly, 0xFFFFFFFF);
                         ly += 12;
                     }
                 }
             }
             case STATS -> {
-                ctx.drawString(this.font, "§b§lСтатистика за сегодня (" + AutoModerClient.config.statsDayKey + "):", x, y + 4, 0xFFFFFFFF, true);
-                ctx.drawString(this.font, "§7• Онлайн на сервере: §f" + AutoModerClient.formatDurationRussian(AutoModerClient.config.dailyPlaytimeMs), x + 8, y + 20, 0xFFFFFFFF, true);
-                ctx.drawString(this.font, "§7• Выдано банов: §c" + AutoModerClient.config.dailyBans, x + 8, y + 34, 0xFFFFFFFF, true);
-                ctx.drawString(this.font, "§7• Выдано мутов: §e" + AutoModerClient.config.dailyMutes, x + 8, y + 48, 0xFFFFFFFF, true);
-                ctx.drawString(this.font, "§7• Проверок 5.1 (/ww): §a" + AutoModerClient.config.dailyChecks, x + 8, y + 62, 0xFFFFFFFF, true);
+                ctx.drawTextWithShadow(this.textRenderer, "§b§lСтатистика за сегодня (" + AutoModerClient.config.statsDayKey + "):", x, y + 4, 0xFFFFFFFF);
+                ctx.drawTextWithShadow(this.textRenderer, "§7• Онлайн на сервере: §f" + AutoModerClient.formatDurationRussian(AutoModerClient.config.dailyPlaytimeMs), x + 8, y + 20, 0xFFFFFFFF);
+                ctx.drawTextWithShadow(this.textRenderer, "§7• Выдано банов: §c" + AutoModerClient.config.dailyBans, x + 8, y + 34, 0xFFFFFFFF);
+                ctx.drawTextWithShadow(this.textRenderer, "§7• Выдано мутов: §e" + AutoModerClient.config.dailyMutes, x + 8, y + 48, 0xFFFFFFFF);
+                ctx.drawTextWithShadow(this.textRenderer, "§7• Проверок 5.1 (/ww): §a" + AutoModerClient.config.dailyChecks, x + 8, y + 62, 0xFFFFFFFF);
 
-                ctx.drawString(this.font, "§d§lСтатистика за неделю (с " + AutoModerClient.config.statsWeekKey + "):", x, y + 86, 0xFFFFFFFF, true);
-                ctx.drawString(this.font, "§7• Онлайн за неделю: §f" + AutoModerClient.formatDurationRussian(AutoModerClient.config.weeklyPlaytimeMs), x + 8, y + 102, 0xFFFFFFFF, true);
-                ctx.drawString(this.font, "§7• Банов за неделю: §c" + AutoModerClient.config.weeklyBans, x + 8, y + 116, 0xFFFFFFFF, true);
-                ctx.drawString(this.font, "§7• Мутов за неделю: §e" + AutoModerClient.config.weeklyMutes, x + 8, y + 130, 0xFFFFFFFF, true);
-                ctx.drawString(this.font, "§7• Проверок за неделю: §a" + AutoModerClient.config.weeklyChecks, x + 8, y + 144, 0xFFFFFFFF, true);
+                ctx.drawTextWithShadow(this.textRenderer, "§d§lСтатистика за неделю (с " + AutoModerClient.config.statsWeekKey + "):", x, y + 86, 0xFFFFFFFF);
+                ctx.drawTextWithShadow(this.textRenderer, "§7• Онлайн за неделю: §f" + AutoModerClient.formatDurationRussian(AutoModerClient.config.weeklyPlaytimeMs), x + 8, y + 102, 0xFFFFFFFF);
+                ctx.drawTextWithShadow(this.textRenderer, "§7• Банов за неделю: §c" + AutoModerClient.config.weeklyBans, x + 8, y + 116, 0xFFFFFFFF);
+                ctx.drawTextWithShadow(this.textRenderer, "§7• Мутов за неделю: §e" + AutoModerClient.config.weeklyMutes, x + 8, y + 130, 0xFFFFFFFF);
+                ctx.drawTextWithShadow(this.textRenderer, "§7• Проверок за неделю: §a" + AutoModerClient.config.weeklyChecks, x + 8, y + 144, 0xFFFFFFFF);
             }
             case SETTINGS -> {
-                ctx.drawString(this.font, "§7Discord для /ww:", x, y + 6, 0xFFFFFFFF, true);
-                ctx.drawString(this.font, "§7API токен 2ip.io:", x, y + 34, 0xFFFFFFFF, true);
-                ctx.drawString(this.font, "§7Ожидание причины (сек):", x, y + 62, 0xFFFFFFFF, true);
+                ctx.drawTextWithShadow(this.textRenderer, "§7Discord для /ww:", x, y + 6, 0xFFFFFFFF);
+                ctx.drawTextWithShadow(this.textRenderer, "§7API токен 2ip.io:", x, y + 34, 0xFFFFFFFF);
+                ctx.drawTextWithShadow(this.textRenderer, "§7Ожидание причины (сек):", x, y + 62, 0xFFFFFFFF);
             }
         }
     }
 
     @Override
-    public boolean isPauseScreen() {
+    public boolean shouldPause() {
         return false;
     }
 }
